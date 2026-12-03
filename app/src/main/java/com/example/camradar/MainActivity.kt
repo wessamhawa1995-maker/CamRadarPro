@@ -2,15 +2,18 @@ package com.example.camradar
 
 import android.Manifest
 import android.content.pm.PackageManager
-import android.graphics.Bitmap
-import android.graphics.Color
-import android.graphics.Typeface
+import android.graphics.*
 import android.graphics.drawable.GradientDrawable
+import android.media.AudioManager
+import android.media.ToneGenerator
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.speech.tts.TextToSpeech
 import android.util.Base64
 import android.view.Gravity
 import android.view.View
+import android.view.WindowManager
 import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.LinearLayout
@@ -23,39 +26,86 @@ import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
-import kotlinx.coroutines.*
+import com.google.mlkit.vision.common.InputImage
+import com.google.mlkit.vision.text.TextRecognition
+import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.LinkedList
 import java.util.Locale
+import java.util.concurrent.Executors
+import kotlin.math.abs
 
-class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
+class MainActivity : AppCompatActivity() {
 
-    private val apiKey = "AQ.Ab8RN6I-E-an5-lWsGe5ctI" + "pgeRtX_C8dHRu4gc61lyZzlFeBg"
+    private val apiKeys = listOf(
+        "AQ.Ab8RN6LdXP2o7IjVv3hefZEFW3TEMGu-1x-YgogI9_-Z4P92vw",
+        "AQ.Ab8RN6IlZcLfz8V7ueyOhul1BFge_1LKzhJgrogRyOdDMnlcrA"
+    )
+    private var currentKeyIndex = 0
 
-    private lateinit var previewView: PreviewView
-    private lateinit var answerTextView: TextView
-    private lateinit var statusTextView: TextView
-    private lateinit var analyzeBtn: Button
-    private lateinit var tts: TextToSpeech
+    private lateinit var viewFinder: PreviewView
+    private lateinit var scanBox: View
+    private lateinit var btnToggleRadar: Button
+    private lateinit var btnManualScan: Button
+    private lateinit var btnBoxPlus: Button
+    private lateinit var btnBoxMinus: Button
+    private lateinit var tvAnswer: TextView
+    private lateinit var tvSpeed: TextView
+    private lateinit var tvHistory: TextView
 
-    private var isTtsReady = false
-    private var isProcessing = false
-    private val uiScope = CoroutineScope(Dispatchers.Main + SupervisorJob())
+    private var tts: TextToSpeech? = null
+    private val toneGen = ToneGenerator(AudioManager.STREAM_NOTIFICATION, 80)
+    private val textRecognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
+    private val networkExecutor = Executors.newSingleThreadExecutor()
+    private val mainHandler = Handler(Looper.getMainLooper())
+
+    private var isRadarRunning = false
+    private var isProcessingRequest = false
+    private var lastFrameSignature = ""
+    private var lastSolvedSignature = ""
+    private val historyList = LinkedList<String>()
+
+    private var boxWidthRatio = 0.85f
+    private var boxHeightRatio = 0.35f
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
 
-        window.decorView.systemUiVisibility = (
-            View.SYSTEM_UI_FLAG_FULLSCREEN or
-            View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or
-            View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
-        )
+        setupProgrammaticUI()
+        updateBoxBorder(Color.WHITE)
 
-        tts = TextToSpeech(this, this)
-        setupProUI()
+        tts = TextToSpeech(this) { status ->
+            if (status == TextToSpeech.SUCCESS) {
+                tts?.language = Locale("ar")
+                tts?.setSpeechRate(1.25f)
+            }
+        }
+
+        btnToggleRadar.setOnClickListener {
+            isRadarRunning = !isRadarRunning
+            if (isRadarRunning) {
+                btnToggleRadar.text = "⏹ إيقاف الرادار"
+                btnToggleRadar.setBackgroundColor(Color.parseColor("#B71C1C"))
+                lastSolvedSignature = ""
+                startRadarLoop()
+            } else {
+                btnToggleRadar.text = "▶ تشغيل الرادار (4x/ث)"
+                btnToggleRadar.setBackgroundColor(Color.parseColor("#1B5E20"))
+                updateBoxBorder(Color.WHITE)
+            }
+        }
+
+        btnManualScan.setOnClickListener {
+            if (!isProcessingRequest) captureAndAnalyze(forceSend = true)
+        }
+
+        btnBoxPlus.setOnClickListener { resizeScanBox(0.08f, 0.06f) }
+        btnBoxMinus.setOnClickListener { resizeScanBox(-0.08f, -0.06f) }
 
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
             startCamera()
@@ -64,219 +114,369 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         }
     }
 
-    private fun setupProUI() {
-        val rootLayout = FrameLayout(this).apply {
-            setBackgroundColor(Color.BLACK)
-        }
+    private fun setupProgrammaticUI() {
+        val root = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
 
-        previewView = PreviewView(this).apply {
+        viewFinder = PreviewView(this).apply {
             layoutParams = FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.MATCH_PARENT
             )
-            scaleType = PreviewView.ScaleType.FILL_CENTER
         }
-        rootLayout.addView(previewView)
+        root.addView(viewFinder)
 
-        val bottomContainer = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER_HORIZONTAL
+        val dm = resources.displayMetrics
+        scanBox = View(this).apply {
+            layoutParams = FrameLayout.LayoutParams(
+                (dm.widthPixels * boxWidthRatio).toInt(),
+                (dm.heightPixels * boxHeightRatio).toInt(),
+                Gravity.CENTER
+            ).apply { bottomMargin = 80 }
+        }
+        root.addView(scanBox)
+
+        val topBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(20, 24, 20, 24)
+            setBackgroundColor(Color.parseColor("#99000000"))
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP
+            )
         }
 
-        analyzeBtn = Button(this).apply {
-            text = "⚡ تحليل الشاشة الآن"
+        btnToggleRadar = Button(this).apply {
+            text = "▶ تشغيل الرادار (4x/ث)"
             setTextColor(Color.WHITE)
+            setBackgroundColor(Color.parseColor("#1B5E20"))
+            layoutParams = LinearLayout.LayoutParams(0, 120, 1f)
+        }
+
+        btnManualScan = Button(this).apply {
+            text = "فحص الآن"
+            setTextColor(Color.WHITE)
+            setBackgroundColor(Color.parseColor("#0D47A1"))
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, 120).apply {
+                marginStart = 12
+            }
+        }
+
+        btnBoxMinus = Button(this).apply {
+            text = "-"
             textSize = 18f
-            typeface = Typeface.DEFAULT_BOLD
-            setPadding(55, 26, 55, 26)
-            background = GradientDrawable().apply {
-                setColor(Color.parseColor("#E60066FF"))
-                cornerRadius = 60f
-                setStroke(3, Color.parseColor("#99FFFFFF"))
-            }
-            setOnClickListener { captureAndAnalyze() }
+            setTextColor(Color.WHITE)
+            setBackgroundColor(Color.parseColor("#333333"))
+            layoutParams = LinearLayout.LayoutParams(105, 120).apply { marginStart = 12 }
         }
 
-        val btnParams = LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.WRAP_CONTENT,
-            LinearLayout.LayoutParams.WRAP_CONTENT
-        ).apply {
-            bottomMargin = 24
+        btnBoxPlus = Button(this).apply {
+            text = "+"
+            textSize = 18f
+            setTextColor(Color.WHITE)
+            setBackgroundColor(Color.parseColor("#333333"))
+            layoutParams = LinearLayout.LayoutParams(105, 120).apply { marginStart = 8 }
         }
-        bottomContainer.addView(analyzeBtn, btnParams)
 
-        val bottomCard = LinearLayout(this).apply {
+        topBar.addView(btnToggleRadar)
+        topBar.addView(btnManualScan)
+        topBar.addView(btnBoxMinus)
+        topBar.addView(btnBoxPlus)
+        root.addView(topBar)
+
+        val bottomPanel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER
-            setPadding(40, 32, 40, 42)
-            background = GradientDrawable().apply {
-                setColor(Color.parseColor("#E612141C"))
-                cornerRadii = floatArrayOf(55f, 55f, 55f, 55f, 0f, 0f, 0f, 0f)
-                setStroke(2, Color.parseColor("#33FFFFFF"))
+            setPadding(28, 24, 28, 28)
+            setBackgroundColor(Color.parseColor("#CC000000"))
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.BOTTOM
+            )
+        }
+
+        val answerRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+
+        tvAnswer = TextView(this).apply {
+            text = "الرادار جاهز..."
+            setTextColor(Color.parseColor("#00E676"))
+            textSize = 22f
+            setTypeface(null, Typeface.BOLD)
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+
+        tvSpeed = TextView(this).apply {
+            text = "0.00s"
+            setTextColor(Color.parseColor("#FFD600"))
+            textSize = 14f
+            setTypeface(null, Typeface.BOLD)
+            setPadding(16, 0, 0, 0)
+        }
+
+        answerRow.addView(tvAnswer)
+        answerRow.addView(tvSpeed)
+
+        tvHistory = TextView(this).apply {
+            text = "السجل: لا يوجد إجابات بعد"
+            setTextColor(Color.parseColor("#BDBDBD"))
+            textSize = 13f
+            maxLines = 5
+            setPadding(0, 14, 0, 0)
+        }
+
+        bottomPanel.addView(answerRow)
+        bottomPanel.addView(tvHistory)
+        root.addView(bottomPanel)
+
+        setContentView(root)
+    }
+
+    private fun resizeScanBox(dw: Float, dh: Float) {
+        boxWidthRatio = (boxWidthRatio + dw).coerceIn(0.45f, 0.96f)
+        boxHeightRatio = (boxHeightRatio + dh).coerceIn(0.18f, 0.70f)
+        val params = scanBox.layoutParams
+        params.width = (viewFinder.width * boxWidthRatio).toInt()
+        params.height = (viewFinder.height * boxHeightRatio).toInt()
+        scanBox.layoutParams = params
+    }
+
+    private fun updateBoxBorder(color: Int) {
+        val drawable = GradientDrawable().apply {
+            setColor(Color.TRANSPARENT)
+            setStroke(6, color)
+            cornerRadius = 18f
+        }
+        scanBox.background = drawable
+    }
+    private fun startRadarLoop() {
+        if (!isRadarRunning) return
+        if (!isProcessingRequest) {
+            captureAndAnalyze(forceSend = false)
+        }
+        mainHandler.postDelayed({ startRadarLoop() }, 250) // 4 مرات في الثانية
+    }
+
+    private fun captureAndAnalyze(forceSend: Boolean) {
+        val fullBitmap = viewFinder.bitmap ?: return
+        val cropped = cropScanBoxArea(fullBitmap)
+        val currentSig = computeImageSignature(cropped)
+
+        if (!forceSend) {
+            if (isSameFrame(currentSig, lastFrameSignature)) return
+            lastFrameSignature = currentSig
+            if (isSameFrame(currentSig, lastSolvedSignature)) return
+        }
+
+        val inputImage = InputImage.fromBitmap(cropped, 0)
+        textRecognizer.process(inputImage)
+            .addOnSuccessListener { visionText ->
+                val detected = visionText.text.trim()
+                val hasQuestionMark = detected.contains("؟") || detected.contains("?")
+                val hasContent = detected.length >= 2
+
+                if (forceSend || hasQuestionMark || hasContent) {
+                    sendToGeminiFast(cropped, currentSig)
+                }
+            }
+            .addOnFailureListener {
+                if (forceSend) sendToGeminiFast(cropped, currentSig)
+            }
+    }
+
+    private fun cropScanBoxArea(source: Bitmap): Bitmap {
+        val boxW = (source.width * boxWidthRatio).toInt().coerceAtLeast(50)
+        val boxH = (source.height * boxHeightRatio).toInt().coerceAtLeast(50)
+        val left = ((source.width - boxW) / 2).coerceAtLeast(0)
+        val top = ((source.height - boxH) / 2 - 40).coerceAtLeast(0)
+        val safeW = boxW.coerceAtMost(source.width - left)
+        val safeH = boxH.coerceAtMost(source.height - top)
+
+        val cropped = Bitmap.createBitmap(source, left, top, safeW, safeH)
+        val targetW = 480
+        val targetH = (safeH * (targetW.toFloat() / safeW)).toInt().coerceAtLeast(50)
+        val scaled = Bitmap.createScaledBitmap(cropped, targetW, targetH, true)
+        return applyHighContrast(scaled)
+    }
+
+    private fun applyHighContrast(src: Bitmap): Bitmap {
+        val output = Bitmap.createBitmap(src.width, src.height, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(output)
+        val paint = Paint()
+        val cm = ColorMatrix(
+            floatArrayOf(
+                1.5f, 0f, 0f, 0f, -40f,
+                0f, 1.5f, 0f, 0f, -40f,
+                0f, 0f, 1.5f, 0f, -40f,
+                0f, 0f, 0f, 1f, 0f
+            )
+        )
+        val grayMatrix = ColorMatrix().apply { setSaturation(0f) }
+        cm.postConcat(grayMatrix)
+        paint.colorFilter = ColorMatrixColorFilter(cm)
+        canvas.drawBitmap(src, 0f, 0f, paint)
+        return output
+    }
+
+    private fun computeImageSignature(bmp: Bitmap): String {
+        val tiny = Bitmap.createScaledBitmap(bmp, 8, 8, false)
+        val sb = StringBuilder()
+        for (y in 0 until 8) {
+            for (x in 0 until 8) {
+                val pixel = tiny.getPixel(x, y)
+                val lum = (Color.red(pixel) + Color.green(pixel) + Color.blue(pixel)) / 3
+                sb.append(if (lum > 128) '1' else '0')
             }
         }
-
-        answerTextView = TextView(this).apply {
-            text = "وجّه الكاميرا واضغط تحليل"
-            setTextColor(Color.parseColor("#00E676"))
-            textSize = 26f
-            typeface = Typeface.DEFAULT_BOLD
-            gravity = Gravity.CENTER
-        }
-
-        statusTextView = TextView(this).apply {
-            text = "جاهز للعمل"
-            setTextColor(Color.parseColor("#B0BEC5"))
-            textSize = 14f
-            gravity = Gravity.CENTER
-            setPadding(0, 10, 0, 0)
-        }
-
-        bottomCard.addView(answerTextView)
-        bottomCard.addView(statusTextView)
-
-        val cardParams = LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT,
-            LinearLayout.LayoutParams.WRAP_CONTENT
-        )
-        bottomContainer.addView(bottomCard, cardParams)
-
-        val containerParams = FrameLayout.LayoutParams(
-            FrameLayout.LayoutParams.MATCH_PARENT,
-            FrameLayout.LayoutParams.WRAP_CONTENT
-        ).apply {
-            gravity = Gravity.BOTTOM
-        }
-        rootLayout.addView(bottomContainer, containerParams)
-
-        setContentView(rootLayout)
+        return sb.toString()
     }
+
+    private fun isSameFrame(sig1: String, sig2: String): Boolean {
+        if (sig1.length != 64 || sig2.length != 64) return false
+        var diff = 0
+        for (i in 0 until 64) {
+            if (sig1[i] != sig2[i]) diff++
+        }
+        return diff <= 5
+    }
+
+    private fun sendToGeminiFast(bitmap: Bitmap, signature: String) {
+        isProcessingRequest = true
+        val startTime = System.currentTimeMillis()
+        mainHandler.post { updateBoxBorder(Color.YELLOW) }
+
+        networkExecutor.execute {
+            try {
+                val stream = ByteArrayOutputStream()
+                bitmap.compress(Bitmap.CompressFormat.JPEG, 55, stream)
+                val base64Img = Base64.encodeToString(stream.toByteArray(), Base64.NO_WRAP)
+
+                var responseText: String? = null
+                for (attempt in apiKeys.indices) {
+                    val key = apiKeys[currentKeyIndex]
+                    val result = callGeminiApi(key, base64Img)
+                    if (result != null) {
+                        responseText = result
+                        break
+                    } else {
+                        currentKeyIndex = (currentKeyIndex + 1) % apiKeys.size
+                    }
+                }
+
+                val elapsedSec = (System.currentTimeMillis() - startTime) / 1000.0
+                mainHandler.post {
+                    isProcessingRequest = false
+                    if (!responseText.isNullOrBlank()) {
+                        lastSolvedSignature = signature
+                        updateBoxBorder(Color.parseColor("#00E676"))
+                        toneGen.startTone(ToneGenerator.TONE_PROP_BEEP, 80)
+
+                        val cleanAns = responseText.trim()
+                        tvAnswer.text = cleanAns
+                        tvSpeed.text = String.format(Locale.US, "%.2fs", elapsedSec)
+                        addToHistory(cleanAns)
+
+                        tts?.speak(cleanAns, TextToSpeech.QUEUE_FLUSH, null, "ans_id")
+                    } else {
+                        updateBoxBorder(Color.RED)
+                        tvAnswer.text = "تعذر الاتصال، جارٍ المحاولة..."
+                    }
+                }
+            } catch (e: Exception) {
+                mainHandler.post {
+                    isProcessingRequest = false
+                    updateBoxBorder(Color.RED)
+                }
+            }
+        }
+    }
+
+    private fun callGeminiApi(apiKey: String, base64Image: String): String? {
+        return try {
+            val url = URL("https://googleapis.com")
+            val conn = (url.openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                setRequestProperty("Content-Type", "application/json")
+                connectTimeout = 4000
+                readTimeout = 4000
+                doOutput = true
+            }
+
+            val payload = JSONObject().apply {
+                put("contents", JSONArray().put(JSONObject().apply {
+                    put("parts", JSONArray().apply {
+                        put(JSONObject().put("text", "اقرأ السؤال واكتب الإجابة الصحيحة الكاملة باختصار شديد بدون شرح."))
+                        put(JSONObject().put("inline_data", JSONObject().apply {
+                            put("mime_type", "image/jpeg")
+                            put("data", base64Image)
+                        }))
+                    })
+                }))
+                put("generationConfig", JSONObject().apply {
+                    put("temperature", 0.0)
+                    put("maxOutputTokens", 40)
+                    put("thinkingConfig", JSONObject().put("thinkingBudget", 0))
+                })
+            }
+
+            conn.outputStream.use { it.write(payload.toString().toByteArray(Charsets.UTF_8)) }
+
+            if (conn.responseCode == 200) {
+                val resp = conn.inputStream.bufferedReader().use { it.readText() }
+                val json = JSONObject(resp)
+                json.getJSONArray("candidates")
+                    .getJSONObject(0)
+                    .getJSONObject("content")
+                    .getJSONArray("parts")
+                    .getJSONObject(0)
+                    .getString("text")
+            } else {
+                null
+            }
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    private fun addToHistory(answer: String) {
+        historyList.addFirst("• $answer")
+        if (historyList.size > 5) historyList.removeLast()
+        tvHistory.text = historyList.joinToString("\n")
+    }
+
     private fun startCamera() {
         val cameraProviderFuture = ProcessCameraProvider.getInstance(this)
         cameraProviderFuture.addListener({
             val cameraProvider = cameraProviderFuture.get()
             val preview = Preview.Builder().build().also {
-                it.setSurfaceProvider(previewView.surfaceProvider)
+                it.setSurfaceProvider(viewFinder.surfaceProvider)
             }
-            val cameraSelector = CameraSelector.DEFAULT_BACK_CAMERA
             try {
                 cameraProvider.unbindAll()
-                cameraProvider.bindToLifecycle(this, cameraSelector, preview)
+                cameraProvider.bindToLifecycle(this, CameraSelector.DEFAULT_BACK_CAMERA, preview)
             } catch (e: Exception) {
-                statusTextView.text = "خطأ في تشغيل الكاميرا: ${e.message}"
+                Toast.makeText(this, "خطأ في تشغيل الكاميرا", Toast.LENGTH_SHORT).show()
             }
         }, ContextCompat.getMainExecutor(this))
-    }
-
-    private fun captureAndAnalyze() {
-        if (isProcessing) return
-        val bitmap = previewView.bitmap ?: return
-
-        isProcessing = true
-        val startTime = System.currentTimeMillis()
-        statusTextView.text = "⚡ جاري قراءة السؤال..."
-        analyzeBtn.alpha = 0.6f
-
-        uiScope.launch(Dispatchers.IO) {
-            try {
-                val scaled = Bitmap.createScaledBitmap(bitmap, 450, (450 * bitmap.height / bitmap.width), true)
-                val out = ByteArrayOutputStream()
-                scaled.compress(Bitmap.CompressFormat.JPEG, 55, out)
-                val base64Img = Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
-
-                val prompt = "اقرأ السؤال والخيارات في الصورة، واكتب نص الإجابة الصحيحة الكاملة فقط بدون أرقام وبدون أي شرح أو مقدمات."
-                val host = "generativelanguage" + ".googleapis.com"
-                val url = URL("https://$host/v1beta/models/gemini-3.5-flash-lite:generateContent")
-
-                val conn = (url.openConnection() as HttpURLConnection).apply {
-                    requestMethod = "POST"
-                    setRequestProperty("Content-Type", "application/json")
-                    setRequestProperty("x-goog-api-key", apiKey)
-                    doOutput = true
-                    connectTimeout = 12000
-                    readTimeout = 12000
-                }
-
-                val jsonBody = JSONObject().apply {
-                    put("contents", JSONArray().put(JSONObject().apply {
-                        put("parts", JSONArray().apply {
-                            put(JSONObject().put("text", prompt))
-                            put(JSONObject().put("inline_data", JSONObject().apply {
-                                put("mime_type", "image/jpeg")
-                                put("data", base64Img)
-                            }))
-                        })
-                    }))
-                    put("generationConfig", JSONObject().put("maxOutputTokens", 40))
-                }
-
-                conn.outputStream.use { it.write(jsonBody.toString().toByteArray()) }
-
-                val responseCode = conn.responseCode
-                val responseText = if (responseCode == 200) {
-                    conn.inputStream.bufferedReader().readText()
-                } else {
-                    conn.errorStream?.bufferedReader()?.readText() ?: "Error $responseCode"
-                }
-
-                val elapsed = String.format(Locale.US, "%.2f", (System.currentTimeMillis() - startTime) / 1000.0)
-
-                withContext(Dispatchers.Main) {
-                    if (responseCode == 200) {
-                        val reply = JSONObject(responseText)
-                            .getJSONArray("candidates").getJSONObject(0)
-                            .getJSONObject("content").getJSONArray("parts")
-                            .getJSONObject(0).getString("text").trim()
-
-                        answerTextView.text = reply
-                        statusTextView.text = "✅ تم الحل في $elapsed ثانية"
-                        speakFullAnswer(reply)
-                    } else {
-                        statusTextView.text = "❌ خطأ سيرفر ($responseCode)"
-                    }
-                }
-            } catch (e: Exception) {
-                withContext(Dispatchers.Main) {
-                    statusTextView.text = "❌ خطأ اتصال: ${e.message}"
-                }
-            } finally {
-                withContext(Dispatchers.Main) {
-                    isProcessing = false
-                    analyzeBtn.alpha = 1.0f
-                }
-            }
-        }
-    }
-
-    private fun speakFullAnswer(text: String) {
-        if (isTtsReady) {
-            tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, "ansId")
-        }
-    }
-
-    override fun onInit(status: Int) {
-        if (status == TextToSpeech.SUCCESS) {
-            val res = tts.setLanguage(Locale("ar"))
-            tts.setSpeechRate(1.2f)
-            isTtsReady = (res != TextToSpeech.LANG_MISSING_DATA && res != TextToSpeech.LANG_NOT_SUPPORTED)
-        }
     }
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         if (requestCode == 101 && grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
             startCamera()
-        } else {
-            Toast.makeText(this, "يجب منح إذن الكاميرا ليعمل التطبيق", Toast.LENGTH_LONG).show()
         }
     }
 
     override fun onDestroy() {
-        tts.stop()
-        tts.shutdown()
-        uiScope.cancel()
+        isRadarRunning = false
+        tts?.stop()
+        tts?.shutdown()
+        toneGen.release()
+        networkExecutor.shutdown()
         super.onDestroy()
     }
 }
 
-    
