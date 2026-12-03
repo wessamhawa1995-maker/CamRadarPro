@@ -78,35 +78,39 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         }
         rootLayout.addView(previewView)
 
+        val bottomContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+        }
+
         analyzeBtn = Button(this).apply {
             text = "⚡ تحليل الشاشة الآن"
             setTextColor(Color.WHITE)
             textSize = 18f
             typeface = Typeface.DEFAULT_BOLD
-            setPadding(50, 28, 50, 28)
+            setPadding(55, 26, 55, 26)
             background = GradientDrawable().apply {
-                setColor(Color.parseColor("#CC0066FF"))
+                setColor(Color.parseColor("#E60066FF"))
                 cornerRadius = 60f
-                setStroke(3, Color.parseColor("#80FFFFFF"))
+                setStroke(3, Color.parseColor("#99FFFFFF"))
             }
             setOnClickListener { captureAndAnalyze() }
         }
 
-        val topParams = FrameLayout.LayoutParams(
-            FrameLayout.LayoutParams.WRAP_CONTENT,
-            FrameLayout.LayoutParams.WRAP_CONTENT
+        val btnParams = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
         ).apply {
-            gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
-            topMargin = 55
+            bottomMargin = 24
         }
-        rootLayout.addView(analyzeBtn, topParams)
+        bottomContainer.addView(analyzeBtn, btnParams)
 
         val bottomCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
-            setPadding(40, 35, 40, 45)
+            setPadding(40, 32, 40, 42)
             background = GradientDrawable().apply {
-                setColor(Color.parseColor("#D912141C"))
+                setColor(Color.parseColor("#E612141C"))
                 cornerRadii = floatArrayOf(55f, 55f, 55f, 55f, 0f, 0f, 0f, 0f)
                 setStroke(2, Color.parseColor("#33FFFFFF"))
             }
@@ -125,23 +129,29 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             setTextColor(Color.parseColor("#B0BEC5"))
             textSize = 14f
             gravity = Gravity.CENTER
-            setPadding(0, 12, 0, 0)
+            setPadding(0, 10, 0, 0)
         }
 
         bottomCard.addView(answerTextView)
         bottomCard.addView(statusTextView)
 
-        val bottomParams = FrameLayout.LayoutParams(
+        val cardParams = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        )
+        bottomContainer.addView(bottomCard, cardParams)
+
+        val containerParams = FrameLayout.LayoutParams(
             FrameLayout.LayoutParams.MATCH_PARENT,
             FrameLayout.LayoutParams.WRAP_CONTENT
         ).apply {
             gravity = Gravity.BOTTOM
         }
-        rootLayout.addView(bottomCard, bottomParams)
+        rootLayout.addView(bottomContainer, containerParams)
 
         setContentView(rootLayout)
     }
-        private fun startCamera() {
+    private fun startCamera() {
         val cameraProviderFuture = ProcessCameraProvider.getInstance(this)
         cameraProviderFuture.addListener({
             val cameraProvider = cameraProviderFuture.get()
@@ -269,3 +279,4 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     }
 }
 
+    
