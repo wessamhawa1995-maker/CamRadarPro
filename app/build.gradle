@@ -4,11 +4,11 @@ plugins {
 }
 
 android {
-    namespace = "com.example.camradarpro"
+    namespace = "com.example.camradar"
     compileSdk = 34
 
     defaultConfig {
-        applicationId = "com.example.camradarpro"
+        applicationId = "com.example.camradar"
         minSdk = 24
         targetSdk = 34
         versionCode = 1
@@ -47,3 +47,4 @@ dependencies {
 
     implementation("com.google.mlkit:text-recognition:16.0.1")
 }
+
