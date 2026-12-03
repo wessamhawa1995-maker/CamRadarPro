@@ -396,7 +396,8 @@ class MainActivity : AppCompatActivity() {
 
     private fun callGeminiApi(apiKey: String, base64Image: String): String? {
         return try {
-            val url = URL("https://googleapis.com")
+            val endpoint = "https://googleapis.com"
+            val url = URL(endpoint)
             val conn = (url.openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
                 setRequestProperty("Content-Type", "application/json")
