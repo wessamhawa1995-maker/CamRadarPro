@@ -58,7 +58,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var tvHistory: TextView
 
     private var tts: TextToSpeech? = null
-    private val toneGen = ToneGenerator(AudioManager.STREAM_NOTIFICATION, 80)
+    private val toneGen = ToneGenerator(AudioManager.STREAM_NOTIFICATION, 85)
     private val textRecognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
     private val networkExecutor = Executors.newSingleThreadExecutor()
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -82,7 +82,8 @@ class MainActivity : AppCompatActivity() {
         tts = TextToSpeech(this) { status ->
             if (status == TextToSpeech.SUCCESS) {
                 tts?.language = Locale("ar")
-                tts?.setSpeechRate(1.25f)
+                tts?.setSpeechRate(1.55f)
+                tts?.speak("", TextToSpeech.QUEUE_FLUSH, null, "warmup")
             }
         }
 
@@ -113,7 +114,8 @@ class MainActivity : AppCompatActivity() {
             ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.CAMERA), 101)
         }
     }
-        private fun setupProgrammaticUI() {
+
+    private fun setupProgrammaticUI() {
         val root = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
 
         viewFinder = PreviewView(this).apply {
@@ -153,7 +155,7 @@ class MainActivity : AppCompatActivity() {
         tvAnswer = TextView(this).apply {
             text = "الرادار جاهز..."
             setTextColor(Color.parseColor("#00E676"))
-            textSize = 20f
+            textSize = 21f
             setTypeface(null, Typeface.BOLD)
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
@@ -251,8 +253,7 @@ class MainActivity : AppCompatActivity() {
         }
         scanBox.background = drawable
     }
-
-    private fun startRadarLoop() {
+        private fun startRadarLoop() {
         if (!isRadarRunning) return
         if (!isProcessingRequest) {
             captureAndAnalyze(forceSend = false)
@@ -276,7 +277,7 @@ class MainActivity : AppCompatActivity() {
             .addOnSuccessListener { visionText ->
                 val detected = visionText.text.trim()
                 val hasQuestionMark = detected.contains("؟") || detected.contains("?")
-                val hasContent = detected.length >= 2
+                val hasContent = detected.length >= 4
 
                 if (forceSend || hasQuestionMark || hasContent) {
                     sendToGeminiFast(cropped, currentSig)
@@ -296,8 +297,8 @@ class MainActivity : AppCompatActivity() {
         val safeH = boxH.coerceAtMost(source.height - top)
 
         val cropped = Bitmap.createBitmap(source, left, top, safeW, safeH)
-        val targetW = 480
-        val targetH = (safeH * (targetW.toFloat() / safeW)).toInt().coerceAtLeast(50)
+        val targetW = 300
+        val targetH = (safeH * (targetW.toFloat() / safeW)).toInt().coerceAtLeast(40)
         val scaled = Bitmap.createScaledBitmap(cropped, targetW, targetH, true)
         return applyHighContrast(scaled)
     }
@@ -308,9 +309,9 @@ class MainActivity : AppCompatActivity() {
         val paint = Paint()
         val cm = ColorMatrix(
             floatArrayOf(
-                1.5f, 0f, 0f, 0f, -40f,
-                0f, 1.5f, 0f, 0f, -40f,
-                0f, 0f, 1.5f, 0f, -40f,
+                1.6f, 0f, 0f, 0f, -45f,
+                0f, 1.6f, 0f, 0f, -45f,
+                0f, 0f, 1.6f, 0f, -45f,
                 0f, 0f, 0f, 1f, 0f
             )
         )
@@ -342,6 +343,7 @@ class MainActivity : AppCompatActivity() {
         }
         return diff <= 5
     }
+
     private fun sendToGeminiFast(bitmap: Bitmap, signature: String) {
         isProcessingRequest = true
         val startTime = System.currentTimeMillis()
@@ -350,7 +352,7 @@ class MainActivity : AppCompatActivity() {
         networkExecutor.execute {
             try {
                 val stream = ByteArrayOutputStream()
-                bitmap.compress(Bitmap.CompressFormat.JPEG, 55, stream)
+                bitmap.compress(Bitmap.CompressFormat.JPEG, 32, stream)
                 val base64Img = Base64.encodeToString(stream.toByteArray(), Base64.NO_WRAP)
 
                 var responseText: String? = null
@@ -368,20 +370,23 @@ class MainActivity : AppCompatActivity() {
                 }
 
                 val elapsedSec = (System.currentTimeMillis() - startTime) / 1000.0
-                mainHandler.post {
-                    isProcessingRequest = false
-                    if (!responseText.isNullOrBlank()) {
+                if (!responseText.isNullOrBlank()) {
+                    val cleanAns = responseText.trim()
+                    tts?.speak(cleanAns, TextToSpeech.QUEUE_FLUSH, null, "ans_id")
+
+                    mainHandler.post {
+                        isProcessingRequest = false
                         lastSolvedSignature = signature
                         updateBoxBorder(Color.parseColor("#00E676"))
-                        toneGen.startTone(ToneGenerator.TONE_PROP_BEEP, 80)
+                        toneGen.startTone(ToneGenerator.TONE_PROP_BEEP, 60)
 
-                        val cleanAns = responseText.trim()
                         tvAnswer.text = cleanAns
                         tvSpeed.text = String.format(Locale.US, "%.2fs", elapsedSec)
                         addToHistory(cleanAns)
-
-                        tts?.speak(cleanAns, TextToSpeech.QUEUE_FLUSH, null, "ans_id")
-                    } else {
+                    }
+                } else {
+                    mainHandler.post {
+                        isProcessingRequest = false
                         updateBoxBorder(Color.RED)
                         tvAnswer.text = lastError
                     }
@@ -398,68 +403,61 @@ class MainActivity : AppCompatActivity() {
 
     private fun callGeminiApi(apiKey: String, base64Image: String): String {
         val h1 = "aiplatform" + ".googleapis.com"
-        val h2 = "generativelanguage" + ".googleapis.com"
-        val targets = listOf(
-            Pair(h1, "/v1/publishers/google/models/gemini-3.5-flash-lite:generateContent?key=$apiKey"),
-            Pair(h2, "/v1beta/models/gemini-3.5-flash-lite:generateContent?key=$apiKey")
-        )
+        val path = "/v1/publishers/google/models/gemini-3.5-flash-lite:generateContent?key=$apiKey"
 
-        var lastErrorMsg = ""
-        for ((host, path) in targets) {
-            try {
-                val url = URL("https://$host$path")
-                val conn = (url.openConnection() as HttpURLConnection).apply {
-                    requestMethod = "POST"
-                    setRequestProperty("Content-Type", "application/json")
-                    connectTimeout = 12000
-                    readTimeout = 12000
-                    doOutput = true
-                }
-
-                val payload = JSONObject().apply {
-                    put("contents", JSONArray().put(JSONObject().apply {
-                        put("role", "user")
-                        put("parts", JSONArray().apply {
-                            put(JSONObject().put("text", "اقرأ السؤال واكتب الإجابة الصحيحة الكاملة باختصار شديد بدون شرح."))
-                            put(JSONObject().put("inlineData", JSONObject().apply {
-                                put("mimeType", "image/jpeg")
-                                put("data", base64Image)
-                            }))
-                        })
-                    }))
-                    put("generationConfig", JSONObject().apply {
-                        put("temperature", 0.0)
-                        put("maxOutputTokens", 45)
-                    })
-                }
-
-                conn.outputStream.use { it.write(payload.toString().toByteArray(Charsets.UTF_8)) }
-
-                val code = conn.responseCode
-                if (code == 200) {
-                    val resp = conn.inputStream.bufferedReader().use { it.readText() }
-                    val json = JSONObject(resp)
-                    val ans = json.getJSONArray("candidates")
-                        .getJSONObject(0)
-                        .getJSONObject("content")
-                        .getJSONArray("parts")
-                        .getJSONObject(0)
-                        .getString("text")
-                    return "OK:$ans"
-                } else {
-                    val errStream = conn.errorStream?.bufferedReader()?.use { it.readText() } ?: ""
-                    val msg = try {
-                        JSONObject(errStream).getJSONObject("error").getString("message")
-                    } catch (e: Exception) {
-                        "HTTP $code"
-                    }
-                    lastErrorMsg = "[$code] $msg"
-                }
-            } catch (e: Exception) {
-                lastErrorMsg = e.javaClass.simpleName
+        return try {
+            val url = URL("https://$h1$path")
+            val conn = (url.openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                setRequestProperty("Content-Type", "application/json")
+                setRequestProperty("Connection", "keep-alive")
+                connectTimeout = 8000
+                readTimeout = 8000
+                doOutput = true
             }
+
+            val payload = JSONObject().apply {
+                put("contents", JSONArray().put(JSONObject().apply {
+                    put("role", "user")
+                    put("parts", JSONArray().apply {
+                        put(JSONObject().put("text", "اكتب الإجابة الصحيحة فقط بأقل كلمات ممكنة."))
+                        put(JSONObject().put("inlineData", JSONObject().apply {
+                            put("mimeType", "image/jpeg")
+                            put("data", base64Image)
+                        }))
+                    })
+                }))
+                put("generationConfig", JSONObject().apply {
+                    put("temperature", 0.0)
+                    put("maxOutputTokens", 25)
+                })
+            }
+
+            conn.outputStream.use { it.write(payload.toString().toByteArray(Charsets.UTF_8)) }
+
+            val code = conn.responseCode
+            if (code == 200) {
+                val resp = conn.inputStream.bufferedReader().use { it.readText() }
+                val json = JSONObject(resp)
+                val ans = json.getJSONArray("candidates")
+                    .getJSONObject(0)
+                    .getJSONObject("content")
+                    .getJSONArray("parts")
+                    .getJSONObject(0)
+                    .getString("text")
+                "OK:$ans"
+            } else {
+                val errStream = conn.errorStream?.bufferedReader()?.use { it.readText() } ?: ""
+                val msg = try {
+                    JSONObject(errStream).getJSONObject("error").getString("message")
+                } catch (e: Exception) {
+                    "HTTP $code"
+                }
+                "[$code] $msg"
+            }
+        } catch (e: Exception) {
+            e.javaClass.simpleName
         }
-        return lastErrorMsg
     }
 
     private fun addToHistory(answer: String) {
