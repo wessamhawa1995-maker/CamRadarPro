@@ -41,6 +41,7 @@ import java.util.concurrent.Executors
 class MainActivity : AppCompatActivity() {
 
     private val apiKeys = listOf(
+        "AQ.Ab8RN6L1yBUUuk_kBOw5op0TlBKsHB-LAyGO0zi3sVLO8bFQJw",
         "AQ.Ab8RN6LdXP2o7IjVv3hefZEFW3TEMGu-1x-YgogI9_-Z4P92vw",
         "AQ.Ab8RN6IlZcLfz8V7ueyOhul1BFge_1LKzhJgrogRyOdDMnlcrA"
     )
@@ -153,7 +154,7 @@ class MainActivity : AppCompatActivity() {
         tvAnswer = TextView(this).apply {
             text = "الرادار جاهز..."
             setTextColor(Color.parseColor("#00E676"))
-            textSize = 22f
+            textSize = 20f
             setTypeface(null, Typeface.BOLD)
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
@@ -256,7 +257,7 @@ class MainActivity : AppCompatActivity() {
         if (!isProcessingRequest) {
             captureAndAnalyze(forceSend = false)
         }
-        mainHandler.postDelayed({ startRadarLoop() }, 250) // 4 مرات في الثانية
+        mainHandler.postDelayed({ startRadarLoop() }, 250)
     }
 
     private fun captureAndAnalyze(forceSend: Boolean) {
@@ -383,7 +384,7 @@ class MainActivity : AppCompatActivity() {
                         tts?.speak(cleanAns, TextToSpeech.QUEUE_FLUSH, null, "ans_id")
                     } else {
                         updateBoxBorder(Color.RED)
-                        tvAnswer.text = "خطأ اتصال ($lastError)"
+                        tvAnswer.text = lastError
                     }
                 }
             } catch (e: Exception) {
@@ -395,18 +396,19 @@ class MainActivity : AppCompatActivity() {
             }
         }
     }
-
     private fun callGeminiApi(apiKey: String, base64Image: String): String {
-        val models = listOf("gemini-3.5-flash-lite", "gemini-2.5-flash", "gemini-2.0-flash")
-        var lastCode = 0
+        val h1 = "aiplatform" + ".googleapis.com"
+        val h2 = "generativelanguage" + ".googleapis.com"
+        val targets = listOf(
+            Pair(h1, "/v1/publishers/google/models/gemini-2.5-flash:generateContent?key=$apiKey"),
+            Pair(h1, "/v1/publishers/google/models/gemini-2.0-flash:generateContent?key=$apiKey"),
+            Pair(h2, "/v1beta/models/gemini-2.5-flash:generateContent?key=$apiKey")
+        )
 
-        for (model in models) {
+        var lastErrorMsg = ""
+        for ((host, path) in targets) {
             try {
-                val sub = "generativelanguage"
-                val dom = "googleapis.com"
-                val fullUrl = "https://$sub.$dom/v1beta/models/$model:generateContent?key=$apiKey"
-                val url = URL(fullUrl)
-
+                val url = URL("https://$host$path")
                 val conn = (url.openConnection() as HttpURLConnection).apply {
                     requestMethod = "POST"
                     setRequestProperty("Content-Type", "application/json")
@@ -417,27 +419,25 @@ class MainActivity : AppCompatActivity() {
 
                 val payload = JSONObject().apply {
                     put("contents", JSONArray().put(JSONObject().apply {
+                        put("role", "user")
                         put("parts", JSONArray().apply {
                             put(JSONObject().put("text", "اقرأ السؤال واكتب الإجابة الصحيحة الكاملة باختصار شديد بدون شرح."))
-                            put(JSONObject().put("inline_data", JSONObject().apply {
-                                put("mime_type", "image/jpeg")
+                            put(JSONObject().put("inlineData", JSONObject().apply {
+                                put("mimeType", "image/jpeg")
                                 put("data", base64Image)
                             }))
                         })
                     }))
                     put("generationConfig", JSONObject().apply {
                         put("temperature", 0.0)
-                        put("maxOutputTokens", 40)
-                        if (model.contains("2.5") || model.contains("3.5")) {
-                            put("thinkingConfig", JSONObject().put("thinkingBudget", 0))
-                        }
+                        put("maxOutputTokens", 45)
                     })
                 }
 
                 conn.outputStream.use { it.write(payload.toString().toByteArray(Charsets.UTF_8)) }
 
-                lastCode = conn.responseCode
-                if (lastCode == 200) {
+                val code = conn.responseCode
+                if (code == 200) {
                     val resp = conn.inputStream.bufferedReader().use { it.readText() }
                     val json = JSONObject(resp)
                     val ans = json.getJSONArray("candidates")
@@ -447,14 +447,20 @@ class MainActivity : AppCompatActivity() {
                         .getJSONObject(0)
                         .getString("text")
                     return "OK:$ans"
-                } else if (lastCode != 404) {
-                    return "HTTP $lastCode"
+                } else {
+                    val errStream = conn.errorStream?.bufferedReader()?.use { it.readText() } ?: ""
+                    val msg = try {
+                        JSONObject(errStream).getJSONObject("error").getString("message")
+                    } catch (e: Exception) {
+                        "HTTP $code"
+                    }
+                    lastErrorMsg = "[$code] $msg"
                 }
             } catch (e: Exception) {
-                return e.javaClass.simpleName
+                lastErrorMsg = e.javaClass.simpleName
             }
         }
-        return "HTTP $lastCode"
+        return lastErrorMsg
     }
 
     private fun addToHistory(answer: String) {
