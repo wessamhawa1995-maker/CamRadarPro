@@ -402,11 +402,11 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun callGeminiApi(apiKey: String, base64Image: String): String {
-        val h1 = "aiplatform" + ".googleapis.com"
-        val path = "/v1/publishers/google/models/gemini-3.5-flash-lite:generateContent?key=$apiKey"
+        val h2 = "generativelanguage" + ".googleapis.com"
+        val path = "/v1beta/models/gemini-3.5-flash-lite:generateContent?key=$apiKey"
 
         return try {
-            val url = URL("https://$h1$path")
+            val url = URL("https://$h2$path")
             val conn = (url.openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
                 setRequestProperty("Content-Type", "application/json")
