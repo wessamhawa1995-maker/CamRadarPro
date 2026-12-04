@@ -134,7 +134,6 @@ class MainActivity : AppCompatActivity() {
         }
         root.addView(scanBox)
 
-        // 1. اللوحة العلوية: الإجابة الفورية + مؤشر السرعة + سجل آخر 5 إجابات
         val topPanel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(28, 28, 28, 20)
@@ -182,7 +181,6 @@ class MainActivity : AppCompatActivity() {
         topPanel.addView(tvHistory)
         root.addView(topPanel)
 
-        // 2. الشريط السفلي: زر الرادار + زر الفحص اليدوي + أزرار الحجم
         val bottomBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -253,7 +251,7 @@ class MainActivity : AppCompatActivity() {
         }
         scanBox.background = drawable
     }
-    private fun startRadarLoop() {
+        private fun startRadarLoop() {
         if (!isRadarRunning) return
         if (!isProcessingRequest) {
             captureAndAnalyze(forceSend = false)
@@ -399,57 +397,64 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun callGeminiApi(apiKey: String, base64Image: String): String {
-        return try {
-            val sub = "generativelanguage"
-            val dom = "googleapis.com"
-            val model = "gemini-2.5-flash-lite"
-            val fullUrl = "https://$sub.$dom/v1beta/models/$model:generateContent?key=$apiKey"
-            val url = URL(fullUrl)
+        val models = listOf("gemini-3.5-flash-lite", "gemini-2.5-flash", "gemini-2.0-flash")
+        var lastCode = 0
 
-            val conn = (url.openConnection() as HttpURLConnection).apply {
-                requestMethod = "POST"
-                setRequestProperty("Content-Type", "application/json")
-                connectTimeout = 5000
-                readTimeout = 5000
-                doOutput = true
-            }
+        for (model in models) {
+            try {
+                val sub = "generativelanguage"
+                val dom = "googleapis.com"
+                val fullUrl = "https://$sub.$dom/v1beta/models/$model:generateContent?key=$apiKey"
+                val url = URL(fullUrl)
 
-            val payload = JSONObject().apply {
-                put("contents", JSONArray().put(JSONObject().apply {
-                    put("parts", JSONArray().apply {
-                        put(JSONObject().put("text", "اقرأ السؤال واكتب الإجابة الصحيحة الكاملة باختصار شديد بدون شرح."))
-                        put(JSONObject().put("inline_data", JSONObject().apply {
-                            put("mime_type", "image/jpeg")
-                            put("data", base64Image)
-                        }))
+                val conn = (url.openConnection() as HttpURLConnection).apply {
+                    requestMethod = "POST"
+                    setRequestProperty("Content-Type", "application/json")
+                    connectTimeout = 5000
+                    readTimeout = 5000
+                    doOutput = true
+                }
+
+                val payload = JSONObject().apply {
+                    put("contents", JSONArray().put(JSONObject().apply {
+                        put("parts", JSONArray().apply {
+                            put(JSONObject().put("text", "اقرأ السؤال واكتب الإجابة الصحيحة الكاملة باختصار شديد بدون شرح."))
+                            put(JSONObject().put("inline_data", JSONObject().apply {
+                                put("mime_type", "image/jpeg")
+                                put("data", base64Image)
+                            }))
+                        })
+                    }))
+                    put("generationConfig", JSONObject().apply {
+                        put("temperature", 0.0)
+                        put("maxOutputTokens", 40)
+                        if (model.contains("2.5") || model.contains("3.5")) {
+                            put("thinkingConfig", JSONObject().put("thinkingBudget", 0))
+                        }
                     })
-                }))
-                put("generationConfig", JSONObject().apply {
-                    put("temperature", 0.0)
-                    put("maxOutputTokens", 40)
-                    put("thinkingConfig", JSONObject().put("thinkingBudget", 0))
-                })
-            }
+                }
 
-            conn.outputStream.use { it.write(payload.toString().toByteArray(Charsets.UTF_8)) }
+                conn.outputStream.use { it.write(payload.toString().toByteArray(Charsets.UTF_8)) }
 
-            val code = conn.responseCode
-            if (code == 200) {
-                val resp = conn.inputStream.bufferedReader().use { it.readText() }
-                val json = JSONObject(resp)
-                val ans = json.getJSONArray("candidates")
-                    .getJSONObject(0)
-                    .getJSONObject("content")
-                    .getJSONArray("parts")
-                    .getJSONObject(0)
-                    .getString("text")
-                "OK:$ans"
-            } else {
-                "HTTP $code"
+                lastCode = conn.responseCode
+                if (lastCode == 200) {
+                    val resp = conn.inputStream.bufferedReader().use { it.readText() }
+                    val json = JSONObject(resp)
+                    val ans = json.getJSONArray("candidates")
+                        .getJSONObject(0)
+                        .getJSONObject("content")
+                        .getJSONArray("parts")
+                        .getJSONObject(0)
+                        .getString("text")
+                    return "OK:$ans"
+                } else if (lastCode != 404) {
+                    return "HTTP $lastCode"
+                }
+            } catch (e: Exception) {
+                return e.javaClass.simpleName
             }
-        } catch (e: Exception) {
-            e.javaClass.simpleName
         }
+        return "HTTP $lastCode"
     }
 
     private fun addToHistory(answer: String) {
@@ -490,3 +495,4 @@ class MainActivity : AppCompatActivity() {
         super.onDestroy()
     }
 }
+
