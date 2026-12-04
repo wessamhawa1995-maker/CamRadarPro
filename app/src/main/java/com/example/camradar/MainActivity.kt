@@ -406,7 +406,7 @@ class MainActivity : AppCompatActivity() {
             setTextColor(colorNeonCyan)
             textSize = 18f
             setTypeface(null, Typeface.BOLD)
-            padding = 6
+            setPadding(10, 6, 10, 6)
             visibility = View.GONE
             setOnClickListener { toggleExpandedExplanation() }
         }
