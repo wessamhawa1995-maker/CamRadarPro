@@ -411,8 +411,8 @@ class MainActivity : AppCompatActivity() {
                 val conn = (url.openConnection() as HttpURLConnection).apply {
                     requestMethod = "POST"
                     setRequestProperty("Content-Type", "application/json")
-                    connectTimeout = 5000
-                    readTimeout = 5000
+                    connectTimeout = 12000
+                    readTimeout = 12000
                     doOutput = true
                 }
 
@@ -430,7 +430,6 @@ class MainActivity : AppCompatActivity() {
                     put("generationConfig", JSONObject().apply {
                         put("temperature", 0.0)
                         put("maxOutputTokens", 45)
-                        put("thinkingConfig", JSONObject().put("thinkingBudget", 0))
                     })
                 }
 
