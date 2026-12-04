@@ -17,19 +17,21 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.speech.tts.TextToSpeech
+import android.transition.TransitionManager
 import android.util.Base64
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
 import android.view.animation.AccelerateDecelerateInterpolator
+import android.view.animation.LinearInterpolator
 import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.Preview
@@ -60,10 +62,21 @@ class MainActivity : AppCompatActivity() {
     )
     private var currentKeyIndex = 0
 
+    // ألوان الهوية البصرية المستخرجة من اللوجو
+    private val colorEmerald = Color.parseColor("#3BB778")
+    private val colorTeal = Color.parseColor("#3B939B")
+    private val colorRoyalBlue = Color.parseColor("#4D73B8")
+
+    private lateinit var rootLayout: FrameLayout
     private lateinit var viewFinder: PreviewView
+    private lateinit var galleryImageView: ImageView
+    private lateinit var btnCloseGallery: TextView
     private lateinit var scanBoxView: InteractiveScanBox
+    private lateinit var topCapsule: LinearLayout
+    private lateinit var historyDrawer: LinearLayout
+    private lateinit var historyListContainer: LinearLayout
     private lateinit var btnRadarCircle: RadarButtonView
-    private lateinit var btnScanCircle: ScanButtonView
+    private lateinit var btnScanLogo: LogoScanButtonView
     private lateinit var btnGalleryCircle: GalleryButtonView
     private lateinit var btnHistoryIcon: HistoryIconView
     private lateinit var tvAnswer: TextView
@@ -77,13 +90,15 @@ class MainActivity : AppCompatActivity() {
 
     private var isRadarRunning = false
     private var isProcessingRequest = false
+    private var isHistoryExpanded = false
+    private var activeGalleryBitmap: Bitmap? = null
     private var lastFrameSignature = ""
     private var lastSolvedSignature = ""
     private var radarPulseAnimator: ObjectAnimator? = null
 
     private val pickImageLauncher = registerForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
         if (uri != null) {
-            processGalleryImage(uri)
+            loadGalleryImageForCropping(uri)
         }
     }
 
@@ -102,31 +117,38 @@ class MainActivity : AppCompatActivity() {
         }
 
         btnRadarCircle.setOnClickListener {
+            if (activeGalleryBitmap != null) closeGalleryPreview()
             isRadarRunning = !isRadarRunning
             btnRadarCircle.setActive(isRadarRunning)
+            scanBoxView.setRadarActive(isRadarRunning)
             if (isRadarRunning) {
                 lastSolvedSignature = ""
                 startRadarPulse()
                 startRadarLoop()
             } else {
                 stopRadarPulse()
-                scanBoxView.setBoxColor(Color.parseColor("#00E676"))
+                scanBoxView.setBoxStateColor(colorEmerald)
             }
         }
 
-        btnScanCircle.setOnClickListener {
-            animateScanClick()
+        btnScanLogo.setOnClickListener {
+            animateButtonBounce(btnScanLogo)
             if (!isProcessingRequest) captureAndAnalyze(forceSend = true)
         }
 
         btnGalleryCircle.setOnClickListener {
+            animateButtonBounce(btnGalleryCircle)
             if (!isProcessingRequest) {
                 pickImageLauncher.launch("image/*")
             }
         }
 
+        btnCloseGallery.setOnClickListener {
+            closeGalleryPreview()
+        }
+
         btnHistoryIcon.setOnClickListener {
-            showSavedHistoryDialog()
+            toggleHistoryDrawer()
         }
 
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
@@ -136,7 +158,7 @@ class MainActivity : AppCompatActivity() {
         }
     }
         private fun setupModernGlassUI() {
-        val root = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
+        rootLayout = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
 
         viewFinder = PreviewView(this).apply {
             layoutParams = FrameLayout.LayoutParams(
@@ -144,7 +166,18 @@ class MainActivity : AppCompatActivity() {
                 FrameLayout.LayoutParams.MATCH_PARENT
             )
         }
-        root.addView(viewFinder)
+        rootLayout.addView(viewFinder)
+
+        galleryImageView = ImageView(this).apply {
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            setBackgroundColor(Color.parseColor("#0D1117"))
+            visibility = View.GONE
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+        }
+        rootLayout.addView(galleryImageView)
 
         scanBoxView = InteractiveScanBox(this).apply {
             layoutParams = FrameLayout.LayoutParams(
@@ -152,46 +185,67 @@ class MainActivity : AppCompatActivity() {
                 FrameLayout.LayoutParams.MATCH_PARENT
             )
         }
-        root.addView(scanBoxView)
+        rootLayout.addView(scanBoxView)
 
-        val topCapsule = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(30, 24, 30, 24)
+        btnCloseGallery = TextView(this).apply {
+            text = "✕ إغلاق الصورة"
+            setTextColor(Color.WHITE)
+            textSize = 14f
+            setTypeface(null, Typeface.BOLD)
+            setPadding(28, 16, 28, 16)
+            visibility = View.GONE
             background = GradientDrawable().apply {
-                setColor(Color.parseColor("#B8161B26"))
-                cornerRadius = 46f
-                setStroke(2, Color.parseColor("#44FFFFFF"))
+                setColor(Color.parseColor("#CC161B26"))
+                cornerRadius = 40f
+                setStroke(2, colorTeal)
             }
-            elevation = 16f
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+            ).apply { bottomMargin = 310 }
+        }
+        rootLayout.addView(btnCloseGallery)
+
+        // الكبسولة الزجاجية العلوية (نظام آيفون + ألوان اللوجو)
+        topCapsule = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(30, 22, 30, 22)
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#C4121822"))
+                cornerRadius = 46f
+                setStroke(2, Color.parseColor("#553B939B"))
+            }
+            elevation = 18f
             layoutParams = FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.WRAP_CONTENT,
                 Gravity.TOP
-            ).apply {
-                setMargins(34, 70, 34, 0)
-            }
+            ).apply { setMargins(34, 68, 34, 0) }
+        }
+
+        val headerRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
         }
 
         btnHistoryIcon = HistoryIconView(this).apply {
-            layoutParams = LinearLayout.LayoutParams(56, 56).apply { marginEnd = 16 }
+            layoutParams = LinearLayout.LayoutParams(56, 56).apply { marginEnd = 14 }
         }
 
         val clockIcon = ClockIconView(this).apply {
-            layoutParams = LinearLayout.LayoutParams(48, 48).apply { marginEnd = 10 }
+            layoutParams = LinearLayout.LayoutParams(46, 46).apply { marginEnd = 10 }
         }
         tvSpeed = TextView(this).apply {
             text = "0.00s"
-            setTextColor(Color.parseColor("#FFD54F"))
+            setTextColor(colorEmerald)
             textSize = 15f
             setTypeface(null, Typeface.BOLD)
         }
 
         val divider = View(this).apply {
             setBackgroundColor(Color.parseColor("#33FFFFFF"))
-            layoutParams = LinearLayout.LayoutParams(2, 54).apply {
-                setMargins(20, 0, 20, 0)
-            }
+            layoutParams = LinearLayout.LayoutParams(2, 52).apply { setMargins(18, 0, 18, 0) }
         }
 
         tvAnswer = TextView(this).apply {
@@ -204,55 +258,92 @@ class MainActivity : AppCompatActivity() {
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
         val questionIcon = QuestionIconView(this).apply {
-            layoutParams = LinearLayout.LayoutParams(48, 48).apply { marginStart = 12 }
+            layoutParams = LinearLayout.LayoutParams(46, 46).apply { marginStart = 12 }
         }
 
-        topCapsule.addView(btnHistoryIcon)
-        topCapsule.addView(clockIcon)
-        topCapsule.addView(tvSpeed)
-        topCapsule.addView(divider)
-        topCapsule.addView(tvAnswer)
-        topCapsule.addView(questionIcon)
-        root.addView(topCapsule)
+        headerRow.addView(btnHistoryIcon)
+        headerRow.addView(clockIcon)
+        headerRow.addView(tvSpeed)
+        headerRow.addView(divider)
+        headerRow.addView(tvAnswer)
+        headerRow.addView(questionIcon)
+        topCapsule.addView(headerRow)
+        // درج السجل المتمدد داخل نفس الكبسولة الزجاجية
+        historyDrawer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+            setPadding(0, 20, 0, 6)
+        }
 
+        val hLine = View(this).apply {
+            setBackgroundColor(Color.parseColor("#2AFFFFFF"))
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 2).apply {
+                bottomMargin = 16
+            }
+        }
+        historyDrawer.addView(hLine)
+
+        val historyScroll = ScrollView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 520)
+        }
+        historyListContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        historyScroll.addView(historyListContainer)
+        historyDrawer.addView(historyScroll)
+
+        // توقيع المبرمج بخط ناعم في نهاية السجل
+        val devSignature = TextView(this).apply {
+            text = "Designed & Developed by Wessam Hawa"
+            setTextColor(Color.parseColor("#88A0B8C8"))
+            textSize = 11.5f
+            typeface = Typeface.create("sans-serif-light", Typeface.ITALIC)
+            gravity = Gravity.CENTER
+            setPadding(0, 14, 0, 2)
+        }
+        historyDrawer.addView(devSignature)
+        topCapsule.addView(historyDrawer)
+        rootLayout.addView(topCapsule)
+
+        // شريط الأزرار التفاعلية في الأسفل
         val bottomControls = FrameLayout(this).apply {
             layoutParams = FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
-                260,
+                270,
                 Gravity.BOTTOM
-            ).apply { bottomMargin = 45 }
+            ).apply { bottomMargin = 40 }
         }
 
         btnRadarCircle = RadarButtonView(this).apply {
-            layoutParams = FrameLayout.LayoutParams(135, 135, Gravity.CENTER_VERTICAL or Gravity.START).apply {
-                marginStart = 95
+            layoutParams = FrameLayout.LayoutParams(138, 138, Gravity.CENTER_VERTICAL or Gravity.START).apply {
+                marginStart = 90
             }
         }
 
-        btnScanCircle = ScanButtonView(this).apply {
-            layoutParams = FrameLayout.LayoutParams(210, 210, Gravity.CENTER)
+        btnScanLogo = LogoScanButtonView(this).apply {
+            layoutParams = FrameLayout.LayoutParams(215, 215, Gravity.CENTER)
         }
 
         btnGalleryCircle = GalleryButtonView(this).apply {
-            layoutParams = FrameLayout.LayoutParams(135, 135, Gravity.CENTER_VERTICAL or Gravity.END).apply {
-                marginEnd = 95
+            layoutParams = FrameLayout.LayoutParams(138, 138, Gravity.CENTER_VERTICAL or Gravity.END).apply {
+                marginEnd = 90
             }
         }
 
         bottomControls.addView(btnRadarCircle)
-        bottomControls.addView(btnScanCircle)
+        bottomControls.addView(btnScanLogo)
         bottomControls.addView(btnGalleryCircle)
-        root.addView(bottomControls)
+        rootLayout.addView(bottomControls)
 
-        setContentView(root)
+        setContentView(rootLayout)
     }
 
     private fun startRadarPulse() {
         radarPulseAnimator?.cancel()
-        val scaleX = PropertyValuesHolder.ofFloat(View.SCALE_X, 1f, 1.14f, 1f)
-        val scaleY = PropertyValuesHolder.ofFloat(View.SCALE_Y, 1f, 1.14f, 1f)
+        val scaleX = PropertyValuesHolder.ofFloat(View.SCALE_X, 1f, 1.15f, 1f)
+        val scaleY = PropertyValuesHolder.ofFloat(View.SCALE_Y, 1f, 1.15f, 1f)
         radarPulseAnimator = ObjectAnimator.ofPropertyValuesHolder(btnRadarCircle, scaleX, scaleY).apply {
-            duration = 850
+            duration = 800
             repeatCount = ValueAnimator.INFINITE
             interpolator = AccelerateDecelerateInterpolator()
             start()
@@ -265,43 +356,64 @@ class MainActivity : AppCompatActivity() {
         btnRadarCircle.scaleY = 1f
     }
 
-    private fun animateScanClick() {
-        btnScanCircle.animate().scaleX(0.88f).scaleY(0.88f).setDuration(90).withEndAction {
-            btnScanCircle.animate().scaleX(1f).scaleY(1f).setDuration(140).start()
+    private fun animateButtonBounce(target: View) {
+        target.animate().scaleX(0.86f).scaleY(0.86f).setDuration(85).withEndAction {
+            target.animate().scaleX(1f).scaleY(1f).setDuration(140).start()
         }.start()
     }
-    private fun processGalleryImage(uri: Uri) {
+    private fun loadGalleryImageForCropping(uri: Uri) {
         try {
             val inputStream = contentResolver.openInputStream(uri)
-            val originalBitmap = BitmapFactory.decodeStream(inputStream)
+            val bmp = BitmapFactory.decodeStream(inputStream)
             inputStream?.close()
-
-            if (originalBitmap == null) {
+            if (bmp == null) {
                 Toast.makeText(this, "تعذر قراءة الصورة", Toast.LENGTH_SHORT).show()
                 return
             }
 
-            val targetW = 480
-            val targetH = (originalBitmap.height * (targetW.toFloat() / originalBitmap.width)).toInt().coerceAtLeast(60)
-            val scaled = Bitmap.createScaledBitmap(originalBitmap, targetW, targetH, true)
-            val highContrast = applyHighContrast(scaled)
+            if (isRadarRunning) {
+                isRadarRunning = false
+                btnRadarCircle.setActive(false)
+                scanBoxView.setRadarActive(false)
+                stopRadarPulse()
+            }
 
-            tvAnswer.text = "جارٍ تحليل الصورة..."
-            sendToGeminiFast(highContrast, "GALLERY_" + System.currentTimeMillis(), sourceLabel = "استديو")
+            activeGalleryBitmap = bmp
+            galleryImageView.setImageBitmap(bmp)
+            galleryImageView.visibility = View.VISIBLE
+            btnCloseGallery.visibility = View.VISIBLE
+            scanBoxView.setBoxStateColor(colorRoyalBlue)
+            tvAnswer.text = "حدّد السؤال واضغط اللوجو"
         } catch (e: Exception) {
-            Toast.makeText(this, "خطأ في فتح الصورة", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "خطأ في تحميل الصورة", Toast.LENGTH_SHORT).show()
         }
+    }
+
+    private fun closeGalleryPreview() {
+        activeGalleryBitmap = null
+        galleryImageView.setImageBitmap(null)
+        galleryImageView.visibility = View.GONE
+        btnCloseGallery.visibility = View.GONE
+        scanBoxView.setBoxStateColor(colorEmerald)
+        tvAnswer.text = "جاهز للفحص"
     }
 
     private fun startRadarLoop() {
         if (!isRadarRunning) return
-        if (!isProcessingRequest) {
+        if (!isProcessingRequest && activeGalleryBitmap == null) {
             captureAndAnalyze(forceSend = false)
         }
         mainHandler.postDelayed({ startRadarLoop() }, 250)
     }
 
     private fun captureAndAnalyze(forceSend: Boolean) {
+        val galleryBmp = activeGalleryBitmap
+        if (galleryBmp != null) {
+            val cropped = cropFromDisplayedGalleryImage(galleryBmp)
+            sendToGeminiFast(cropped, "GAL_" + System.currentTimeMillis(), sourceLabel = "استديو")
+            return
+        }
+
         val fullBitmap = viewFinder.bitmap ?: return
         val cropped = cropScanBoxArea(fullBitmap)
         val currentSig = computeImageSignature(cropped)
@@ -326,6 +438,42 @@ class MainActivity : AppCompatActivity() {
             .addOnFailureListener {
                 if (forceSend) sendToGeminiFast(cropped, currentSig, sourceLabel = "كاميرا")
             }
+    }
+
+    private fun cropFromDisplayedGalleryImage(bmp: Bitmap): Bitmap {
+        val viewW = galleryImageView.width.toFloat().coerceAtLeast(1f)
+        val viewH = galleryImageView.height.toFloat().coerceAtLeast(1f)
+        val imgRatio = bmp.width.toFloat() / bmp.height.toFloat()
+        val viewRatio = viewW / viewH
+
+        var dispW = viewW
+        var dispH = viewH
+        var offsetX = 0f
+        var offsetY = 0f
+
+        if (imgRatio > viewRatio) {
+            dispH = viewW / imgRatio
+            offsetY = (viewH - dispH) / 2f
+        } else {
+            dispW = viewH * imgRatio
+            offsetX = (viewW - dispW) / 2f
+        }
+
+        val boxPx = scanBoxView.getPixelRect()
+        val relL = ((boxPx.left - offsetX) / dispW).coerceIn(0f, 0.95f)
+        val relT = ((boxPx.top - offsetY) / dispH).coerceIn(0f, 0.95f)
+        val relR = ((boxPx.right - offsetX) / dispW).coerceIn(relL + 0.05f, 1f)
+        val relB = ((boxPx.bottom - offsetY) / dispH).coerceIn(relT + 0.05f, 1f)
+
+        val left = (bmp.width * relL).toInt().coerceIn(0, bmp.width - 40)
+        val top = (bmp.height * relT).toInt().coerceIn(0, bmp.height - 40)
+        val safeW = (bmp.width * (relR - relL)).toInt().coerceIn(40, bmp.width - left)
+        val safeH = (bmp.height * (relB - relT)).toInt().coerceIn(40, bmp.height - top)
+
+        val cropped = Bitmap.createBitmap(bmp, left, top, safeW, safeH)
+        val targetW = 340
+        val targetH = (safeH * (targetW.toFloat() / safeW)).toInt().coerceAtLeast(40)
+        return applyHighContrast(Bitmap.createScaledBitmap(cropped, targetW, targetH, true))
     }
 
     private fun cropScanBoxArea(source: Bitmap): Bitmap {
@@ -382,12 +530,13 @@ class MainActivity : AppCompatActivity() {
         }
         return diff <= 5
     }
+
     private fun sendToGeminiFast(bitmap: Bitmap, signature: String, sourceLabel: String) {
         isProcessingRequest = true
         val startTime = System.currentTimeMillis()
         mainHandler.post {
-            scanBoxView.setBoxColor(Color.parseColor("#FFD54F"))
-            btnScanCircle.setScanning(true)
+            scanBoxView.setBoxStateColor(Color.parseColor("#FFD54F"))
+            btnScanLogo.setScanning(true)
         }
 
         networkExecutor.execute {
@@ -419,32 +568,32 @@ class MainActivity : AppCompatActivity() {
                     mainHandler.post {
                         isProcessingRequest = false
                         lastSolvedSignature = signature
-                        scanBoxView.setBoxColor(Color.parseColor("#00E676"))
-                        btnScanCircle.setScanning(false)
+                        scanBoxView.setBoxStateColor(colorEmerald)
+                        btnScanLogo.setScanning(false)
                         toneGen.startTone(ToneGenerator.TONE_PROP_BEEP, 60)
 
                         tvAnswer.text = cleanAns
                         tvSpeed.text = String.format(Locale.US, "%.2fs", elapsedSec)
+                        if (isHistoryExpanded) refreshHistoryDrawerItems()
                     }
                 } else {
                     mainHandler.post {
                         isProcessingRequest = false
-                        scanBoxView.setBoxColor(Color.parseColor("#FF5252"))
-                        btnScanCircle.setScanning(false)
+                        scanBoxView.setBoxStateColor(Color.parseColor("#FF5252"))
+                        btnScanLogo.setScanning(false)
                         tvAnswer.text = lastError
                     }
                 }
             } catch (e: Exception) {
                 mainHandler.post {
                     isProcessingRequest = false
-                    scanBoxView.setBoxColor(Color.parseColor("#FF5252"))
-                    btnScanCircle.setScanning(false)
+                    scanBoxView.setBoxStateColor(Color.parseColor("#FF5252"))
+                    btnScanLogo.setScanning(false)
                     tvAnswer.text = "خطأ شبكة"
                 }
             }
         }
     }
-
     private fun callGeminiApi(apiKey: String, base64Image: String): String {
         val h2 = "generativelanguage" + ".googleapis.com"
         val path = "/v1beta/models/gemini-3.5-flash-lite:generateContent?key=$apiKey"
@@ -503,13 +652,14 @@ class MainActivity : AppCompatActivity() {
             e.javaClass.simpleName
         }
     }
+
     private fun saveAnswerToStorage(answer: String, source: String, speed: Double) {
         if (answer.contains("لا يوجد سؤال")) return
         val prefs = getSharedPreferences("CamRadarHistory", Context.MODE_PRIVATE)
         val existing = prefs.getString("records", "[]") ?: "[]"
         val array = JSONArray(existing)
 
-        val timeStr = SimpleDateFormat("yyyy/MM/dd - hh:mm a", Locale("ar")).format(Date())
+        val timeStr = SimpleDateFormat("hh:mm a • dd/MM", Locale("ar")).format(Date())
         val item = JSONObject().apply {
             put("answer", answer)
             put("source", source)
@@ -519,82 +669,106 @@ class MainActivity : AppCompatActivity() {
 
         val updated = JSONArray()
         updated.put(item)
-        for (i in 0 until minOf(array.length(), 49)) {
+        for (i in 0 until minOf(array.length(), 29)) {
             updated.put(array.getJSONObject(i))
         }
         prefs.edit().putString("records", updated.toString()).apply()
     }
 
-    private fun showSavedHistoryDialog() {
+    private fun toggleHistoryDrawer() {
+        TransitionManager.beginDelayedTransition(topCapsule)
+        isHistoryExpanded = !isHistoryExpanded
+        if (isHistoryExpanded) {
+            refreshHistoryDrawerItems()
+            historyDrawer.visibility = View.VISIBLE
+        } else {
+            historyDrawer.visibility = View.GONE
+        }
+    }
+    private fun refreshHistoryDrawerItems() {
+        historyListContainer.removeAllViews()
         val prefs = getSharedPreferences("CamRadarHistory", Context.MODE_PRIVATE)
         val array = JSONArray(prefs.getString("records", "[]") ?: "[]")
 
-        val container = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(36, 28, 36, 28)
-            setBackgroundColor(Color.parseColor("#161B26"))
-        }
-
         if (array.length() == 0) {
-            container.addView(TextView(this).apply {
-                text = "لا توجد إجابات محفوظة في السجل بعد."
-                setTextColor(Color.LTGRAY)
-                textSize = 16f
+            historyListContainer.addView(TextView(this).apply {
+                text = "لا توجد سجلات محفوظة بعد"
+                setTextColor(Color.parseColor("#90A4AE"))
+                textSize = 14f
                 gravity = Gravity.CENTER
-                setPadding(0, 40, 0, 40)
+                setPadding(0, 36, 0, 36)
             })
-        } else {
-            for (i in 0 until array.length()) {
-                val obj = array.getJSONObject(i)
-                val ansText = obj.getString("answer")
-                val metaText = "${obj.getString("source")}  •  ${obj.getString("speed")}  •  ${obj.getString("time")}"
-
-                val card = LinearLayout(this).apply {
-                    orientation = LinearLayout.VERTICAL
-                    setPadding(24, 18, 24, 18)
-                    background = GradientDrawable().apply {
-                        setColor(Color.parseColor("#222A3A"))
-                        cornerRadius = 24f
-                        setStroke(1, Color.parseColor("#33FFFFFF"))
-                    }
-                    layoutParams = LinearLayout.LayoutParams(
-                        LinearLayout.LayoutParams.MATCH_PARENT,
-                        LinearLayout.LayoutParams.WRAP_CONTENT
-                    ).apply { bottomMargin = 16 }
-                    setOnClickListener {
-                        val cb = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                        cb.setPrimaryClip(ClipData.newPlainText("Answer", ansText))
-                        Toast.makeText(this@MainActivity, "تم نسخ الإجابة", Toast.LENGTH_SHORT).show()
-                    }
-                }
-
-                card.addView(TextView(this).apply {
-                    text = ansText
-                    setTextColor(Color.parseColor("#00E676"))
-                    textSize = 17f
-                    setTypeface(null, Typeface.BOLD)
-                })
-                card.addView(TextView(this).apply {
-                    text = metaText
-                    setTextColor(Color.parseColor("#90A4AE"))
-                    textSize = 12f
-                    setPadding(0, 6, 0, 0)
-                })
-                container.addView(card)
-            }
+            return
         }
 
-        val scroll = ScrollView(this).apply { addView(container) }
-
-        AlertDialog.Builder(this)
-            .setTitle("سجل الإجابات المحفوظة (اضغط للنسخ)")
-            .setView(scroll)
-            .setPositiveButton("إغلاق", null)
-            .setNeutralButton("مسح الكل") { _, _ ->
+        val headerAction = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(8, 0, 8, 14)
+        }
+        val titleLbl = TextView(this).apply {
+            text = "آخر الإجابات المحفوظة (اضغط للنسخ)"
+            setTextColor(colorTeal)
+            textSize = 12.5f
+            setTypeface(null, Typeface.BOLD)
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        val clearBtn = TextView(this).apply {
+            text = "مسح الكل"
+            setTextColor(Color.parseColor("#FF8A80"))
+            textSize = 12.5f
+            setTypeface(null, Typeface.BOLD)
+            setOnClickListener {
                 prefs.edit().remove("records").apply()
-                Toast.makeText(this, "تم مسح السجل", Toast.LENGTH_SHORT).show()
+                refreshHistoryDrawerItems()
+                Toast.makeText(this@MainActivity, "تم مسح السجل", Toast.LENGTH_SHORT).show()
             }
-            .show()
+        }
+        headerAction.addView(clearBtn)
+        headerAction.addView(titleLbl)
+        historyListContainer.addView(headerAction)
+
+        val displayCount = minOf(array.length(), 7)
+        for (i in 0 until displayCount) {
+            val obj = array.getJSONObject(i)
+            val ansText = obj.getString("answer")
+            val metaText = "${obj.getString("source")}  •  ${obj.getString("speed")}  •  ${obj.getString("time")}"
+
+            val card = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(24, 16, 24, 16)
+                background = GradientDrawable().apply {
+                    setColor(Color.parseColor("#1D2636"))
+                    cornerRadius = 26f
+                    setStroke(1, Color.parseColor("#333BB778"))
+                }
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = 12 }
+                setOnClickListener {
+                    val cb = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                    cb.setPrimaryClip(ClipData.newPlainText("Answer", ansText))
+                    Toast.makeText(this@MainActivity, "تم نسخ: $ansText", Toast.LENGTH_SHORT).show()
+                }
+            }
+
+            card.addView(TextView(this).apply {
+                text = ansText
+                setTextColor(Color.WHITE)
+                textSize = 16f
+                setTypeface(null, Typeface.BOLD)
+                gravity = Gravity.END
+            })
+            card.addView(TextView(this).apply {
+                text = metaText
+                setTextColor(Color.parseColor("#80CBC4"))
+                textSize = 11.5f
+                gravity = Gravity.END
+                setPadding(0, 4, 0, 0)
+            })
+            historyListContainer.addView(card)
+        }
     }
 
     private fun startCamera() {
@@ -629,13 +803,25 @@ class MainActivity : AppCompatActivity() {
         networkExecutor.shutdown()
         super.onDestroy()
     }
-    inner class InteractiveScanBox(context: android.content.Context) : View(context) {
+    inner class InteractiveScanBox(context: Context) : View(context) {
         private var boxRect = RectF()
         private var initialized = false
         private var activeHandle = 0
         private var lastX = 0f
         private var lastY = 0f
-        private var strokeColor = Color.parseColor("#00E676")
+        private var strokeColor = colorEmerald
+        private var radarActive = false
+        private var scanWaveY = 0f
+
+        private val waveAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = 2200
+            repeatCount = ValueAnimator.INFINITE
+            interpolator = LinearInterpolator()
+            addUpdateListener {
+                scanWaveY = it.animatedValue as Float
+                invalidate()
+            }
+        }
 
         private val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
@@ -646,12 +832,32 @@ class MainActivity : AppCompatActivity() {
             style = Paint.Style.FILL
             color = Color.WHITE
         }
+        private val gridPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = 1.5f
+            color = Color.parseColor("#183BB778")
+        }
+        private val wavePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.FILL
+        }
 
-        fun setBoxColor(color: Int) {
+        fun setBoxStateColor(color: Int) {
             strokeColor = color
             borderPaint.color = color
             invalidate()
         }
+
+        fun setRadarActive(active: Boolean) {
+            radarActive = active
+            if (active) {
+                if (!waveAnimator.isStarted) waveAnimator.start()
+            } else {
+                waveAnimator.cancel()
+            }
+            invalidate()
+        }
+
+        fun getPixelRect(): RectF = RectF(boxRect)
 
         fun getNormalizedRect(): RectF {
             if (width == 0 || height == 0) return RectF(0.1f, 0.3f, 0.9f, 0.65f)
@@ -675,6 +881,41 @@ class MainActivity : AppCompatActivity() {
 
         override fun onDraw(canvas: Canvas) {
             super.onDraw(canvas)
+
+            // رسم شبكة مربعات الرادار الخفيفة خارج مربع التصويب
+            canvas.save()
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+                canvas.clipOutRect(boxRect)
+            } else {
+                @Suppress("DEPRECATION")
+                canvas.clipRect(boxRect, Region.Op.DIFFERENCE)
+            }
+
+            val step = 68f
+            gridPaint.color = if (radarActive) Color.parseColor("#2A3BB778") else Color.parseColor("#143B939B")
+            var gx = 0f
+            while (gx < width) {
+                canvas.drawLine(gx, 0f, gx, height.toFloat(), gridPaint)
+                gx += step
+            }
+            var gy = 0f
+            while (gy < height) {
+                canvas.drawLine(0f, gy, width.toFloat(), gy, gridPaint)
+                gy += step
+            }
+
+            if (radarActive) {
+                val wy = scanWaveY * height
+                wavePaint.shader = LinearGradient(
+                    0f, wy - 90f, 0f, wy + 90f,
+                    intArrayOf(Color.TRANSPARENT, Color.parseColor("#333BB778"), Color.TRANSPARENT),
+                    null, Shader.TileMode.CLAMP
+                )
+                canvas.drawRect(0f, wy - 90f, width.toFloat(), wy + 90f, wavePaint)
+            }
+            canvas.restore()
+
+            // رسم إطار التصويب ونقاط التحكم
             canvas.drawRoundRect(boxRect, 28f, 28f, borderPaint)
             val r = 14f
             canvas.drawCircle(boxRect.left, boxRect.top, r, handlePaint)
@@ -682,7 +923,6 @@ class MainActivity : AppCompatActivity() {
             canvas.drawCircle(boxRect.left, boxRect.bottom, r, handlePaint)
             canvas.drawCircle(boxRect.right, boxRect.bottom, r, handlePaint)
         }
-
         override fun onTouchEvent(event: MotionEvent): Boolean {
             val x = event.x
             val y = event.y
@@ -706,7 +946,7 @@ class MainActivity : AppCompatActivity() {
                     if (activeHandle == 0) return false
                     val dx = x - lastX
                     val dy = y - lastY
-                    val minSize = 160f
+                    val minSize = 150f
 
                     when (activeHandle) {
                         1 -> {
@@ -719,15 +959,15 @@ class MainActivity : AppCompatActivity() {
                         }
                         3 -> {
                             boxRect.left = (boxRect.left + dx).coerceIn(20f, boxRect.right - minSize)
-                            boxRect.bottom = (boxRect.bottom + dy).coerceIn(boxRect.top + minSize, height - 280f)
+                            boxRect.bottom = (boxRect.bottom + dy).coerceIn(boxRect.top + minSize, height - 290f)
                         }
                         4 -> {
                             boxRect.right = (boxRect.right + dx).coerceIn(boxRect.left + minSize, width - 20f)
-                            boxRect.bottom = (boxRect.bottom + dy).coerceIn(boxRect.top + minSize, height - 280f)
+                            boxRect.bottom = (boxRect.bottom + dy).coerceIn(boxRect.top + minSize, height - 290f)
                         }
                         5 -> {
                             val newL = (boxRect.left + dx).coerceIn(20f, width - 20f - boxRect.width())
-                            val newT = (boxRect.top + dy).coerceIn(180f, height - 280f - boxRect.height())
+                            val newT = (boxRect.top + dy).coerceIn(180f, height - 290f - boxRect.height())
                             boxRect.offsetTo(newL, newT)
                         }
                     }
@@ -742,12 +982,12 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    inner class ClockIconView(context: android.content.Context) : View(context) {
+    inner class ClockIconView(context: Context) : View(context) {
         private val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
             strokeWidth = 4.5f
             strokeCap = Paint.Cap.ROUND
-            color = Color.parseColor("#FFD54F")
+            color = colorEmerald
         }
         override fun onDraw(canvas: Canvas) {
             val cx = width / 2f
@@ -760,15 +1000,15 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    inner class QuestionIconView(context: android.content.Context) : View(context) {
+    inner class QuestionIconView(context: Context) : View(context) {
         private val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
             strokeWidth = 4.5f
-            color = Color.parseColor("#64B5F6")
+            color = colorRoyalBlue
         }
         private val txtP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.parseColor("#64B5F6")
-            textSize = 28f
+            color = colorRoyalBlue
+            textSize = 26f
             typeface = Typeface.DEFAULT_BOLD
             textAlign = Paint.Align.CENTER
         }
@@ -776,16 +1016,16 @@ class MainActivity : AppCompatActivity() {
             val cx = width / 2f
             val cy = height / 2f
             canvas.drawCircle(cx, cy, width * 0.4f, p)
-            canvas.drawText("؟", cx, cy + 10f, txtP)
+            canvas.drawText("؟", cx, cy + 9f, txtP)
         }
     }
 
-    inner class HistoryIconView(context: android.content.Context) : View(context) {
+    inner class HistoryIconView(context: Context) : View(context) {
         private val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
             strokeWidth = 4.5f
             strokeCap = Paint.Cap.ROUND
-            color = Color.parseColor("#80CBC4")
+            color = colorTeal
         }
         override fun onDraw(canvas: Canvas) {
             val cx = width / 2f
@@ -797,30 +1037,40 @@ class MainActivity : AppCompatActivity() {
             canvas.drawLine(cx - r * 0.5f, cy + r * 0.35f, cx + r * 0.2f, cy + r * 0.35f, p)
         }
     }
-    inner class ScanButtonView(context: android.content.Context) : View(context) {
+    inner class LogoScanButtonView(context: Context) : View(context) {
         private var scanning = false
+        private var sweepAngle = 0f
+
+        private val spinAnimator = ValueAnimator.ofFloat(0f, 360f).apply {
+            duration = 1400
+            repeatCount = ValueAnimator.INFINITE
+            interpolator = LinearInterpolator()
+            addUpdateListener {
+                sweepAngle = it.animatedValue as Float
+                invalidate()
+            }
+        }
+
         private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.FILL
-            color = Color.parseColor("#881E2433")
+            color = Color.parseColor("#B8121822")
         }
         private val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
-            strokeWidth = 8f
+            strokeWidth = 7f
         }
-        private val iconPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.STROKE
-            strokeWidth = 6f
-            strokeCap = Paint.Cap.ROUND
-            strokeJoin = Paint.Join.ROUND
-            color = Color.WHITE
-        }
-        private val starPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        private val logoPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.FILL
-            color = Color.parseColor("#82B1FF")
         }
 
         fun setScanning(active: Boolean) {
             scanning = active
+            if (active) {
+                if (!spinAnimator.isStarted) spinAnimator.start()
+            } else {
+                spinAnimator.cancel()
+                sweepAngle = 0f
+            }
             invalidate()
         }
 
@@ -829,47 +1079,62 @@ class MainActivity : AppCompatActivity() {
             val cy = height / 2f
             val r = width * 0.44f
 
+            canvas.drawCircle(cx, cy, r, bgPaint)
+
+            canvas.save()
+            if (scanning) canvas.rotate(sweepAngle, cx, cy)
             ringPaint.shader = SweepGradient(
                 cx, cy,
-                if (scanning) intArrayOf(Color.parseColor("#FFD54F"), Color.parseColor("#00E676"), Color.parseColor("#FFD54F"))
-                else intArrayOf(Color.parseColor("#64B5F6"), Color.parseColor("#B388FF"), Color.parseColor("#64B5F6")),
+                intArrayOf(colorEmerald, colorTeal, colorRoyalBlue, colorEmerald),
                 null
             )
-            canvas.drawCircle(cx, cy, r, bgPaint)
             canvas.drawCircle(cx, cy, r, ringPaint)
+            canvas.restore()
 
-            // زوايا مسح ذكية (AI Focus Brackets)
-            val b = r * 0.42f
-            val len = b * 0.48f
-            canvas.drawLine(cx - b, cy - b, cx - b + len, cy - b, iconPaint)
-            canvas.drawLine(cx - b, cy - b, cx - b, cy - b + len, iconPaint)
-            canvas.drawLine(cx + b, cy - b, cx + b - len, cy - b, iconPaint)
-            canvas.drawLine(cx + b, cy - b, cx + b, cy - b + len, iconPaint)
-            canvas.drawLine(cx - b, cy + b, cx - b + len, cy + b, iconPaint)
-            canvas.drawLine(cx - b, cy + b, cx - b, cy + b - len, iconPaint)
-            canvas.drawLine(cx + b, cy + b, cx + b - len, cy + b, iconPaint)
-            canvas.drawLine(cx + b, cy + b, cx + b, cy + b - len, iconPaint)
+            // رسم أيقونة اللوجو (النجمة الرباعية المجوفة) بنفس تدرج الألوان
+            val s = r * 0.54f
+            val tip = s * 0.16f
+            val inner = s * 0.46f
 
-            // نجمة الذكاء الاصطناعي في المنتصف (AI Sparkle)
-            val s = b * 0.52f
-            val starPath = Path().apply {
-                moveTo(cx, cy - s)
-                quadTo(cx, cy, cx + s, cy)
-                quadTo(cx, cy, cx, cy + s)
-                quadTo(cx, cy, cx - s, cy)
-                quadTo(cx, cy, cx, cy - s)
+            val logoPath = Path().apply {
+                fillType = Path.FillType.EVEN_ODD
+                // الإطار الخارجي للوجو
+                moveTo(cx - tip, cy - s)
+                lineTo(cx + tip, cy - s)
+                quadTo(cx + tip, cy - tip, cx + s, cy - tip)
+                lineTo(cx + s, cy + tip)
+                quadTo(cx + tip, cy + tip, cx + tip, cy + s)
+                lineTo(cx - tip, cy + s)
+                quadTo(cx - tip, cy + tip, cx - s, cy + tip)
+                lineTo(cx - s, cy - tip)
+                quadTo(cx - tip, cy - tip, cx - tip, cy - s)
+                close()
+
+                // التجويف الداخلي المعيني
+                moveTo(cx, cy - inner)
+                lineTo(cx + inner, cy)
+                lineTo(cx, cy + inner)
+                lineTo(cx - inner, cy)
                 close()
             }
-            canvas.drawPath(starPath, starPaint)
+
+            logoPaint.shader = LinearGradient(
+                cx - s, cy, cx + s, cy,
+                intArrayOf(colorEmerald, colorTeal, colorRoyalBlue),
+                null,
+                Shader.TileMode.CLAMP
+            )
+            canvas.drawPath(logoPath, logoPaint)
         }
     }
 
-    inner class RadarButtonView(context: android.content.Context) : View(context) {
+    inner class RadarButtonView(context: Context) : View(context) {
         private var isActive = false
         private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
         private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
             strokeWidth = 4.5f
+            strokeCap = Paint.Cap.ROUND
         }
 
         fun setActive(active: Boolean) {
@@ -882,8 +1147,8 @@ class MainActivity : AppCompatActivity() {
             val cy = height / 2f
             val r = width * 0.44f
 
-            val mainColor = if (isActive) Color.parseColor("#00E676") else Color.parseColor("#B0BEC5")
-            bgPaint.color = if (isActive) Color.parseColor("#4400E676") else Color.parseColor("#66263238")
+            val mainColor = if (isActive) colorEmerald else Color.parseColor("#B0BEC5")
+            bgPaint.color = if (isActive) Color.parseColor("#443BB778") else Color.parseColor("#99161B26")
             strokePaint.color = mainColor
 
             canvas.drawCircle(cx, cy, r, bgPaint)
@@ -894,17 +1159,17 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    inner class GalleryButtonView(context: android.content.Context) : View(context) {
+    inner class GalleryButtonView(context: Context) : View(context) {
         private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.FILL
-            color = Color.parseColor("#66263238")
+            color = Color.parseColor("#99161B26")
         }
         private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
             strokeWidth = 4.5f
             strokeCap = Paint.Cap.ROUND
             strokeJoin = Paint.Join.ROUND
-            color = Color.parseColor("#90CAF9")
+            color = colorRoyalBlue
         }
 
         override fun onDraw(canvas: Canvas) {
