@@ -37,7 +37,6 @@ import java.net.URL
 import java.util.LinkedList
 import java.util.Locale
 import java.util.concurrent.Executors
-import kotlin.math.abs
 
 class MainActivity : AppCompatActivity() {
 
@@ -131,68 +130,19 @@ class MainActivity : AppCompatActivity() {
                 (dm.widthPixels * boxWidthRatio).toInt(),
                 (dm.heightPixels * boxHeightRatio).toInt(),
                 Gravity.CENTER
-            ).apply { bottomMargin = 80 }
+            )
         }
         root.addView(scanBox)
 
-        val topBar = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(20, 24, 20, 24)
-            setBackgroundColor(Color.parseColor("#99000000"))
-            layoutParams = FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT,
-                FrameLayout.LayoutParams.WRAP_CONTENT,
-                Gravity.TOP
-            )
-        }
-
-        btnToggleRadar = Button(this).apply {
-            text = "▶ تشغيل الرادار (4x/ث)"
-            setTextColor(Color.WHITE)
-            setBackgroundColor(Color.parseColor("#1B5E20"))
-            layoutParams = LinearLayout.LayoutParams(0, 120, 1f)
-        }
-
-        btnManualScan = Button(this).apply {
-            text = "فحص الآن"
-            setTextColor(Color.WHITE)
-            setBackgroundColor(Color.parseColor("#0D47A1"))
-            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, 120).apply {
-                marginStart = 12
-            }
-        }
-
-        btnBoxMinus = Button(this).apply {
-            text = "-"
-            textSize = 18f
-            setTextColor(Color.WHITE)
-            setBackgroundColor(Color.parseColor("#333333"))
-            layoutParams = LinearLayout.LayoutParams(105, 120).apply { marginStart = 12 }
-        }
-
-        btnBoxPlus = Button(this).apply {
-            text = "+"
-            textSize = 18f
-            setTextColor(Color.WHITE)
-            setBackgroundColor(Color.parseColor("#333333"))
-            layoutParams = LinearLayout.LayoutParams(105, 120).apply { marginStart = 8 }
-        }
-
-        topBar.addView(btnToggleRadar)
-        topBar.addView(btnManualScan)
-        topBar.addView(btnBoxMinus)
-        topBar.addView(btnBoxPlus)
-        root.addView(topBar)
-
-        val bottomPanel = LinearLayout(this).apply {
+        // 1. اللوحة العلوية: الإجابة الفورية + مؤشر السرعة + سجل آخر 5 إجابات
+        val topPanel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(28, 24, 28, 28)
+            setPadding(28, 28, 28, 20)
             setBackgroundColor(Color.parseColor("#CC000000"))
             layoutParams = FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.WRAP_CONTENT,
-                Gravity.BOTTOM
+                Gravity.TOP
             )
         }
 
@@ -225,12 +175,63 @@ class MainActivity : AppCompatActivity() {
             setTextColor(Color.parseColor("#BDBDBD"))
             textSize = 13f
             maxLines = 5
-            setPadding(0, 14, 0, 0)
+            setPadding(0, 12, 0, 0)
         }
 
-        bottomPanel.addView(answerRow)
-        bottomPanel.addView(tvHistory)
-        root.addView(bottomPanel)
+        topPanel.addView(answerRow)
+        topPanel.addView(tvHistory)
+        root.addView(topPanel)
+
+        // 2. الشريط السفلي: زر الرادار + زر الفحص اليدوي + أزرار الحجم
+        val bottomBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(20, 20, 20, 28)
+            setBackgroundColor(Color.parseColor("#AA000000"))
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.BOTTOM
+            )
+        }
+
+        btnToggleRadar = Button(this).apply {
+            text = "▶ تشغيل الرادار (4x/ث)"
+            setTextColor(Color.WHITE)
+            setBackgroundColor(Color.parseColor("#1B5E20"))
+            layoutParams = LinearLayout.LayoutParams(0, 125, 1f)
+        }
+
+        btnManualScan = Button(this).apply {
+            text = "فحص الآن"
+            setTextColor(Color.WHITE)
+            setBackgroundColor(Color.parseColor("#0D47A1"))
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, 125).apply {
+                marginStart = 12
+            }
+        }
+
+        btnBoxMinus = Button(this).apply {
+            text = "-"
+            textSize = 18f
+            setTextColor(Color.WHITE)
+            setBackgroundColor(Color.parseColor("#333333"))
+            layoutParams = LinearLayout.LayoutParams(105, 125).apply { marginStart = 12 }
+        }
+
+        btnBoxPlus = Button(this).apply {
+            text = "+"
+            textSize = 18f
+            setTextColor(Color.WHITE)
+            setBackgroundColor(Color.parseColor("#333333"))
+            layoutParams = LinearLayout.LayoutParams(105, 125).apply { marginStart = 8 }
+        }
+
+        bottomBar.addView(btnToggleRadar)
+        bottomBar.addView(btnManualScan)
+        bottomBar.addView(btnBoxMinus)
+        bottomBar.addView(btnBoxPlus)
+        root.addView(bottomBar)
 
         setContentView(root)
     }
@@ -291,7 +292,7 @@ class MainActivity : AppCompatActivity() {
         val boxW = (source.width * boxWidthRatio).toInt().coerceAtLeast(50)
         val boxH = (source.height * boxHeightRatio).toInt().coerceAtLeast(50)
         val left = ((source.width - boxW) / 2).coerceAtLeast(0)
-        val top = ((source.height - boxH) / 2 - 40).coerceAtLeast(0)
+        val top = ((source.height - boxH) / 2).coerceAtLeast(0)
         val safeW = boxW.coerceAtMost(source.width - left)
         val safeH = boxH.coerceAtMost(source.height - top)
 
@@ -355,13 +356,15 @@ class MainActivity : AppCompatActivity() {
                 val base64Img = Base64.encodeToString(stream.toByteArray(), Base64.NO_WRAP)
 
                 var responseText: String? = null
+                var lastError = ""
                 for (attempt in apiKeys.indices) {
                     val key = apiKeys[currentKeyIndex]
                     val result = callGeminiApi(key, base64Img)
-                    if (result != null) {
-                        responseText = result
+                    if (result.startsWith("OK:")) {
+                        responseText = result.removePrefix("OK:")
                         break
                     } else {
+                        lastError = result
                         currentKeyIndex = (currentKeyIndex + 1) % apiKeys.size
                     }
                 }
@@ -382,27 +385,32 @@ class MainActivity : AppCompatActivity() {
                         tts?.speak(cleanAns, TextToSpeech.QUEUE_FLUSH, null, "ans_id")
                     } else {
                         updateBoxBorder(Color.RED)
-                        tvAnswer.text = "تعذر الاتصال، جارٍ المحاولة..."
+                        tvAnswer.text = "خطأ اتصال ($lastError)"
                     }
                 }
             } catch (e: Exception) {
                 mainHandler.post {
                     isProcessingRequest = false
                     updateBoxBorder(Color.RED)
+                    tvAnswer.text = "خطأ: ${e.message}"
                 }
             }
         }
     }
 
-    private fun callGeminiApi(apiKey: String, base64Image: String): String? {
+    private fun callGeminiApi(apiKey: String, base64Image: String): String {
         return try {
-            val endpoint = "https://googleapis.com"
-            val url = URL(endpoint)
+            val sub = "generativelanguage"
+            val dom = "googleapis.com"
+            val model = "gemini-2.5-flash-lite"
+            val fullUrl = "https://$sub.$dom/v1beta/models/$model:generateContent?key=$apiKey"
+            val url = URL(fullUrl)
+
             val conn = (url.openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
                 setRequestProperty("Content-Type", "application/json")
-                connectTimeout = 4000
-                readTimeout = 4000
+                connectTimeout = 5000
+                readTimeout = 5000
                 doOutput = true
             }
 
@@ -425,20 +433,22 @@ class MainActivity : AppCompatActivity() {
 
             conn.outputStream.use { it.write(payload.toString().toByteArray(Charsets.UTF_8)) }
 
-            if (conn.responseCode == 200) {
+            val code = conn.responseCode
+            if (code == 200) {
                 val resp = conn.inputStream.bufferedReader().use { it.readText() }
                 val json = JSONObject(resp)
-                json.getJSONArray("candidates")
+                val ans = json.getJSONArray("candidates")
                     .getJSONObject(0)
                     .getJSONObject("content")
                     .getJSONArray("parts")
                     .getJSONObject(0)
                     .getString("text")
+                "OK:$ans"
             } else {
-                null
+                "HTTP $code"
             }
         } catch (e: Exception) {
-            null
+            e.javaClass.simpleName
         }
     }
 
@@ -480,4 +490,3 @@ class MainActivity : AppCompatActivity() {
         super.onDestroy()
     }
 }
-
