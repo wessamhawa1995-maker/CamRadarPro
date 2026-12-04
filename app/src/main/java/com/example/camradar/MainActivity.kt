@@ -4,11 +4,15 @@ import android.Manifest
 import android.animation.ObjectAnimator
 import android.animation.PropertyValuesHolder
 import android.animation.ValueAnimator
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.pm.PackageManager
 import android.graphics.*
 import android.graphics.drawable.GradientDrawable
 import android.media.AudioManager
 import android.media.ToneGenerator
+import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -21,8 +25,11 @@ import android.view.WindowManager
 import android.view.animation.AccelerateDecelerateInterpolator
 import android.widget.FrameLayout
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.Preview
@@ -38,6 +45,8 @@ import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
+import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
 import java.util.concurrent.Executors
 import kotlin.math.abs
@@ -55,6 +64,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var scanBoxView: InteractiveScanBox
     private lateinit var btnRadarCircle: RadarButtonView
     private lateinit var btnScanCircle: ScanButtonView
+    private lateinit var btnGalleryCircle: GalleryButtonView
+    private lateinit var btnHistoryIcon: HistoryIconView
     private lateinit var tvAnswer: TextView
     private lateinit var tvSpeed: TextView
 
@@ -69,6 +80,12 @@ class MainActivity : AppCompatActivity() {
     private var lastFrameSignature = ""
     private var lastSolvedSignature = ""
     private var radarPulseAnimator: ObjectAnimator? = null
+
+    private val pickImageLauncher = registerForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
+        if (uri != null) {
+            processGalleryImage(uri)
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -102,14 +119,23 @@ class MainActivity : AppCompatActivity() {
             if (!isProcessingRequest) captureAndAnalyze(forceSend = true)
         }
 
+        btnGalleryCircle.setOnClickListener {
+            if (!isProcessingRequest) {
+                pickImageLauncher.launch("image/*")
+            }
+        }
+
+        btnHistoryIcon.setOnClickListener {
+            showSavedHistoryDialog()
+        }
+
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
             startCamera()
         } else {
             ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.CAMERA), 101)
         }
     }
-
-    private fun setupModernGlassUI() {
+        private fun setupModernGlassUI() {
         val root = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
 
         viewFinder = PreviewView(this).apply {
@@ -120,7 +146,6 @@ class MainActivity : AppCompatActivity() {
         }
         root.addView(viewFinder)
 
-        // مربع التصويب القابل للتحكم باللمس وتغيير الأبعاد بالإصبع
         scanBoxView = InteractiveScanBox(this).apply {
             layoutParams = FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
@@ -129,11 +154,10 @@ class MainActivity : AppCompatActivity() {
         }
         root.addView(scanBoxView)
 
-        // الكبسولة الزجاجية العلوية (نظام آيفون)
         val topCapsule = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(36, 26, 36, 26)
+            setPadding(30, 24, 30, 24)
             background = GradientDrawable().apply {
                 setColor(Color.parseColor("#B8161B26"))
                 cornerRadius = 46f
@@ -145,30 +169,31 @@ class MainActivity : AppCompatActivity() {
                 FrameLayout.LayoutParams.WRAP_CONTENT,
                 Gravity.TOP
             ).apply {
-                setMargins(42, 75, 42, 0)
+                setMargins(34, 70, 34, 0)
             }
         }
 
-        // القسم الأيسر: أيقونة الساعة + الوقت
+        btnHistoryIcon = HistoryIconView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(56, 56).apply { marginEnd = 16 }
+        }
+
         val clockIcon = ClockIconView(this).apply {
-            layoutParams = LinearLayout.LayoutParams(54, 54).apply { marginEnd = 14 }
+            layoutParams = LinearLayout.LayoutParams(48, 48).apply { marginEnd = 10 }
         }
         tvSpeed = TextView(this).apply {
             text = "0.00s"
             setTextColor(Color.parseColor("#FFD54F"))
-            textSize = 16f
+            textSize = 15f
             setTypeface(null, Typeface.BOLD)
         }
 
-        // خط فاصل عمودي زجاجي
         val divider = View(this).apply {
             setBackgroundColor(Color.parseColor("#33FFFFFF"))
-            layoutParams = LinearLayout.LayoutParams(2, 56).apply {
-                setMargins(26, 0, 26, 0)
+            layoutParams = LinearLayout.LayoutParams(2, 54).apply {
+                setMargins(20, 0, 20, 0)
             }
         }
 
-        // القسم الأيمن: الجواب + أيقونة السؤال
         tvAnswer = TextView(this).apply {
             text = "جاهز للفحص"
             setTextColor(Color.WHITE)
@@ -179,9 +204,10 @@ class MainActivity : AppCompatActivity() {
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
         val questionIcon = QuestionIconView(this).apply {
-            layoutParams = LinearLayout.LayoutParams(54, 54).apply { marginStart = 14 }
+            layoutParams = LinearLayout.LayoutParams(48, 48).apply { marginStart = 12 }
         }
 
+        topCapsule.addView(btnHistoryIcon)
         topCapsule.addView(clockIcon)
         topCapsule.addView(tvSpeed)
         topCapsule.addView(divider)
@@ -189,7 +215,6 @@ class MainActivity : AppCompatActivity() {
         topCapsule.addView(questionIcon)
         root.addView(topCapsule)
 
-        // شريط الأزرار الدائرية في الأسفل
         val bottomControls = FrameLayout(this).apply {
             layoutParams = FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
@@ -198,20 +223,25 @@ class MainActivity : AppCompatActivity() {
             ).apply { bottomMargin = 45 }
         }
 
-        // زر فحص الآن الدائري الكبير في المنتصف
+        btnRadarCircle = RadarButtonView(this).apply {
+            layoutParams = FrameLayout.LayoutParams(135, 135, Gravity.CENTER_VERTICAL or Gravity.START).apply {
+                marginStart = 95
+            }
+        }
+
         btnScanCircle = ScanButtonView(this).apply {
             layoutParams = FrameLayout.LayoutParams(210, 210, Gravity.CENTER)
         }
 
-        // زر الرادار الدائري الأصغر على اليسار
-        btnRadarCircle = RadarButtonView(this).apply {
-            layoutParams = FrameLayout.LayoutParams(135, 135, Gravity.CENTER_VERTICAL or Gravity.START).apply {
-                marginStart = 110
+        btnGalleryCircle = GalleryButtonView(this).apply {
+            layoutParams = FrameLayout.LayoutParams(135, 135, Gravity.CENTER_VERTICAL or Gravity.END).apply {
+                marginEnd = 95
             }
         }
 
         bottomControls.addView(btnRadarCircle)
         bottomControls.addView(btnScanCircle)
+        bottomControls.addView(btnGalleryCircle)
         root.addView(bottomControls)
 
         setContentView(root)
@@ -240,7 +270,30 @@ class MainActivity : AppCompatActivity() {
             btnScanCircle.animate().scaleX(1f).scaleY(1f).setDuration(140).start()
         }.start()
     }
-        private fun startRadarLoop() {
+    private fun processGalleryImage(uri: Uri) {
+        try {
+            val inputStream = contentResolver.openInputStream(uri)
+            val originalBitmap = BitmapFactory.decodeStream(inputStream)
+            inputStream?.close()
+
+            if (originalBitmap == null) {
+                Toast.makeText(this, "تعذر قراءة الصورة", Toast.LENGTH_SHORT).show()
+                return
+            }
+
+            val targetW = 480
+            val targetH = (originalBitmap.height * (targetW.toFloat() / originalBitmap.width)).toInt().coerceAtLeast(60)
+            val scaled = Bitmap.createScaledBitmap(originalBitmap, targetW, targetH, true)
+            val highContrast = applyHighContrast(scaled)
+
+            tvAnswer.text = "جارٍ تحليل الصورة..."
+            sendToGeminiFast(highContrast, "GALLERY_" + System.currentTimeMillis(), sourceLabel = "استديو")
+        } catch (e: Exception) {
+            Toast.makeText(this, "خطأ في فتح الصورة", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun startRadarLoop() {
         if (!isRadarRunning) return
         if (!isProcessingRequest) {
             captureAndAnalyze(forceSend = false)
@@ -267,11 +320,11 @@ class MainActivity : AppCompatActivity() {
                 val hasContent = detected.length >= 4
 
                 if (forceSend || hasQuestionMark || hasContent) {
-                    sendToGeminiFast(cropped, currentSig)
+                    sendToGeminiFast(cropped, currentSig, sourceLabel = "كاميرا")
                 }
             }
             .addOnFailureListener {
-                if (forceSend) sendToGeminiFast(cropped, currentSig)
+                if (forceSend) sendToGeminiFast(cropped, currentSig, sourceLabel = "كاميرا")
             }
     }
 
@@ -329,8 +382,7 @@ class MainActivity : AppCompatActivity() {
         }
         return diff <= 5
     }
-
-    private fun sendToGeminiFast(bitmap: Bitmap, signature: String) {
+    private fun sendToGeminiFast(bitmap: Bitmap, signature: String, sourceLabel: String) {
         isProcessingRequest = true
         val startTime = System.currentTimeMillis()
         mainHandler.post {
@@ -341,7 +393,7 @@ class MainActivity : AppCompatActivity() {
         networkExecutor.execute {
             try {
                 val stream = ByteArrayOutputStream()
-                bitmap.compress(Bitmap.CompressFormat.JPEG, 32, stream)
+                bitmap.compress(Bitmap.CompressFormat.JPEG, 35, stream)
                 val base64Img = Base64.encodeToString(stream.toByteArray(), Base64.NO_WRAP)
 
                 var responseText: String? = null
@@ -362,6 +414,7 @@ class MainActivity : AppCompatActivity() {
                 if (!responseText.isNullOrBlank()) {
                     val cleanAns = responseText.trim()
                     tts?.speak(cleanAns, TextToSpeech.QUEUE_FLUSH, null, "ans_id")
+                    saveAnswerToStorage(cleanAns, sourceLabel, elapsedSec)
 
                     mainHandler.post {
                         isProcessingRequest = false
@@ -391,6 +444,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
     }
+
     private fun callGeminiApi(apiKey: String, base64Image: String): String {
         val h2 = "generativelanguage" + ".googleapis.com"
         val path = "/v1beta/models/gemini-3.5-flash-lite:generateContent?key=$apiKey"
@@ -410,7 +464,7 @@ class MainActivity : AppCompatActivity() {
                 put("contents", JSONArray().put(JSONObject().apply {
                     put("role", "user")
                     put("parts", JSONArray().apply {
-                        put(JSONObject().put("text", "اكتب الإجابة الصحيحة فقط بأقل كلمات ممكنة."))
+                        put(JSONObject().put("text", "إذا كان في الصورة سؤال، اكتب الإجابة الصحيحة فقط بأقل كلمات ممكنة. إذا لم يوجد سؤال اكتب: لا يوجد سؤال."))
                         put(JSONObject().put("inlineData", JSONObject().apply {
                             put("mimeType", "image/jpeg")
                             put("data", base64Image)
@@ -419,7 +473,7 @@ class MainActivity : AppCompatActivity() {
                 }))
                 put("generationConfig", JSONObject().apply {
                     put("temperature", 0.0)
-                    put("maxOutputTokens", 25)
+                    put("maxOutputTokens", 35)
                 })
             }
 
@@ -448,6 +502,99 @@ class MainActivity : AppCompatActivity() {
         } catch (e: Exception) {
             e.javaClass.simpleName
         }
+    }
+    private fun saveAnswerToStorage(answer: String, source: String, speed: Double) {
+        if (answer.contains("لا يوجد سؤال")) return
+        val prefs = getSharedPreferences("CamRadarHistory", Context.MODE_PRIVATE)
+        val existing = prefs.getString("records", "[]") ?: "[]"
+        val array = JSONArray(existing)
+
+        val timeStr = SimpleDateFormat("yyyy/MM/dd - hh:mm a", Locale("ar")).format(Date())
+        val item = JSONObject().apply {
+            put("answer", answer)
+            put("source", source)
+            put("time", timeStr)
+            put("speed", String.format(Locale.US, "%.2fs", speed))
+        }
+
+        val updated = JSONArray()
+        updated.put(item)
+        for (i in 0 until minOf(array.length(), 49)) {
+            updated.put(array.getJSONObject(i))
+        }
+        prefs.edit().putString("records", updated.toString()).apply()
+    }
+
+    private fun showSavedHistoryDialog() {
+        val prefs = getSharedPreferences("CamRadarHistory", Context.MODE_PRIVATE)
+        val array = JSONArray(prefs.getString("records", "[]") ?: "[]")
+
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(36, 28, 36, 28)
+            setBackgroundColor(Color.parseColor("#161B26"))
+        }
+
+        if (array.length() == 0) {
+            container.addView(TextView(this).apply {
+                text = "لا توجد إجابات محفوظة في السجل بعد."
+                setTextColor(Color.LTGRAY)
+                textSize = 16f
+                gravity = Gravity.CENTER
+                setPadding(0, 40, 0, 40)
+            })
+        } else {
+            for (i in 0 until array.length()) {
+                val obj = array.getJSONObject(i)
+                val ansText = obj.getString("answer")
+                val metaText = "${obj.getString("source")}  •  ${obj.getString("speed")}  •  ${obj.getString("time")}"
+
+                val card = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    setPadding(24, 18, 24, 18)
+                    background = GradientDrawable().apply {
+                        setColor(Color.parseColor("#222A3A"))
+                        cornerRadius = 24f
+                        setStroke(1, Color.parseColor("#33FFFFFF"))
+                    }
+                    layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT
+                    ).apply { bottomMargin = 16 }
+                    setOnClickListener {
+                        val cb = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                        cb.setPrimaryClip(ClipData.newPlainText("Answer", ansText))
+                        Toast.makeText(this@MainActivity, "تم نسخ الإجابة", Toast.LENGTH_SHORT).show()
+                    }
+                }
+
+                card.addView(TextView(this).apply {
+                    text = ansText
+                    setTextColor(Color.parseColor("#00E676"))
+                    textSize = 17f
+                    setTypeface(null, Typeface.BOLD)
+                })
+                card.addView(TextView(this).apply {
+                    text = metaText
+                    setTextColor(Color.parseColor("#90A4AE"))
+                    textSize = 12f
+                    setPadding(0, 6, 0, 0)
+                })
+                container.addView(card)
+            }
+        }
+
+        val scroll = ScrollView(this).apply { addView(container) }
+
+        AlertDialog.Builder(this)
+            .setTitle("سجل الإجابات المحفوظة (اضغط للنسخ)")
+            .setView(scroll)
+            .setPositiveButton("إغلاق", null)
+            .setNeutralButton("مسح الكل") { _, _ ->
+                prefs.edit().remove("records").apply()
+                Toast.makeText(this, "تم مسح السجل", Toast.LENGTH_SHORT).show()
+            }
+            .show()
     }
 
     private fun startCamera() {
@@ -633,6 +780,23 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    inner class HistoryIconView(context: android.content.Context) : View(context) {
+        private val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = 4.5f
+            strokeCap = Paint.Cap.ROUND
+            color = Color.parseColor("#80CBC4")
+        }
+        override fun onDraw(canvas: Canvas) {
+            val cx = width / 2f
+            val cy = height / 2f
+            val r = width * 0.36f
+            canvas.drawRoundRect(cx - r, cy - r, cx + r, cy + r, 10f, 10f, p)
+            canvas.drawLine(cx - r * 0.5f, cy - r * 0.35f, cx + r * 0.5f, cy - r * 0.35f, p)
+            canvas.drawLine(cx - r * 0.5f, cy, cx + r * 0.5f, cy, p)
+            canvas.drawLine(cx - r * 0.5f, cy + r * 0.35f, cx + r * 0.2f, cy + r * 0.35f, p)
+        }
+    }
     inner class ScanButtonView(context: android.content.Context) : View(context) {
         private var scanning = false
         private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -645,10 +809,14 @@ class MainActivity : AppCompatActivity() {
         }
         private val iconPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
-            strokeWidth = 6.5f
+            strokeWidth = 6f
             strokeCap = Paint.Cap.ROUND
             strokeJoin = Paint.Join.ROUND
             color = Color.WHITE
+        }
+        private val starPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.FILL
+            color = Color.parseColor("#82B1FF")
         }
 
         fun setScanning(active: Boolean) {
@@ -670,18 +838,29 @@ class MainActivity : AppCompatActivity() {
             canvas.drawCircle(cx, cy, r, bgPaint)
             canvas.drawCircle(cx, cy, r, ringPaint)
 
-            val lensR = r * 0.34f
-            val lcx = cx - 4f
-            val lcy = cy - 4f
-            canvas.drawCircle(lcx, lcy, lensR, iconPaint)
-            canvas.drawLine(lcx + lensR * 0.7f, lcy + lensR * 0.7f, cx + r * 0.42f, cy + r * 0.42f, iconPaint)
+            // زوايا مسح ذكية (AI Focus Brackets)
+            val b = r * 0.42f
+            val len = b * 0.48f
+            canvas.drawLine(cx - b, cy - b, cx - b + len, cy - b, iconPaint)
+            canvas.drawLine(cx - b, cy - b, cx - b, cy - b + len, iconPaint)
+            canvas.drawLine(cx + b, cy - b, cx + b - len, cy - b, iconPaint)
+            canvas.drawLine(cx + b, cy - b, cx + b, cy - b + len, iconPaint)
+            canvas.drawLine(cx - b, cy + b, cx - b + len, cy + b, iconPaint)
+            canvas.drawLine(cx - b, cy + b, cx - b, cy + b - len, iconPaint)
+            canvas.drawLine(cx + b, cy + b, cx + b - len, cy + b, iconPaint)
+            canvas.drawLine(cx + b, cy + b, cx + b, cy + b - len, iconPaint)
 
-            val path = Path().apply {
-                moveTo(lcx - lensR * 0.42f, lcy)
-                lineTo(lcx - lensR * 0.1f, lcy + lensR * 0.35f)
-                lineTo(lcx + lensR * 0.45f, lcy - lensR * 0.3f)
+            // نجمة الذكاء الاصطناعي في المنتصف (AI Sparkle)
+            val s = b * 0.52f
+            val starPath = Path().apply {
+                moveTo(cx, cy - s)
+                quadTo(cx, cy, cx + s, cy)
+                quadTo(cx, cy, cx, cy + s)
+                quadTo(cx, cy, cx - s, cy)
+                quadTo(cx, cy, cx, cy - s)
+                close()
             }
-            canvas.drawPath(path, iconPaint)
+            canvas.drawPath(starPath, starPaint)
         }
     }
 
@@ -712,6 +891,42 @@ class MainActivity : AppCompatActivity() {
             canvas.drawCircle(cx, cy, r * 0.62f, strokePaint)
             canvas.drawCircle(cx, cy, r * 0.28f, strokePaint)
             canvas.drawLine(cx, cy, cx + r * 0.65f, cy - r * 0.45f, strokePaint)
+        }
+    }
+
+    inner class GalleryButtonView(context: android.content.Context) : View(context) {
+        private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.FILL
+            color = Color.parseColor("#66263238")
+        }
+        private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = 4.5f
+            strokeCap = Paint.Cap.ROUND
+            strokeJoin = Paint.Join.ROUND
+            color = Color.parseColor("#90CAF9")
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            val cx = width / 2f
+            val cy = height / 2f
+            val r = width * 0.44f
+
+            canvas.drawCircle(cx, cy, r, bgPaint)
+            canvas.drawCircle(cx, cy, r, strokePaint)
+
+            val box = r * 0.42f
+            canvas.drawRoundRect(cx - box, cy - box * 0.85f, cx + box, cy + box * 0.85f, 10f, 10f, strokePaint)
+            canvas.drawCircle(cx - box * 0.42f, cy - box * 0.32f, 5f, strokePaint)
+
+            val mountain = Path().apply {
+                moveTo(cx - box * 0.85f, cy + box * 0.65f)
+                lineTo(cx - box * 0.15f, cy + box * 0.05f)
+                lineTo(cx + box * 0.25f, cy + box * 0.45f)
+                lineTo(cx + box * 0.55f, cy + box * 0.15f)
+                lineTo(cx + box * 0.85f, cy + box * 0.65f)
+            }
+            canvas.drawPath(mountain, strokePaint)
         }
     }
 }
