@@ -113,8 +113,7 @@ class MainActivity : AppCompatActivity() {
             ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.CAMERA), 101)
         }
     }
-
-    private fun setupProgrammaticUI() {
+        private fun setupProgrammaticUI() {
         val root = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
 
         viewFinder = PreviewView(this).apply {
@@ -252,7 +251,8 @@ class MainActivity : AppCompatActivity() {
         }
         scanBox.background = drawable
     }
-        private fun startRadarLoop() {
+
+    private fun startRadarLoop() {
         if (!isRadarRunning) return
         if (!isProcessingRequest) {
             captureAndAnalyze(forceSend = false)
@@ -342,7 +342,6 @@ class MainActivity : AppCompatActivity() {
         }
         return diff <= 5
     }
-
     private fun sendToGeminiFast(bitmap: Bitmap, signature: String) {
         isProcessingRequest = true
         val startTime = System.currentTimeMillis()
@@ -396,13 +395,13 @@ class MainActivity : AppCompatActivity() {
             }
         }
     }
+
     private fun callGeminiApi(apiKey: String, base64Image: String): String {
         val h1 = "aiplatform" + ".googleapis.com"
         val h2 = "generativelanguage" + ".googleapis.com"
         val targets = listOf(
-            Pair(h1, "/v1/publishers/google/models/gemini-2.5-flash:generateContent?key=$apiKey"),
-            Pair(h1, "/v1/publishers/google/models/gemini-2.0-flash:generateContent?key=$apiKey"),
-            Pair(h2, "/v1beta/models/gemini-2.5-flash:generateContent?key=$apiKey")
+            Pair(h1, "/v1/publishers/google/models/gemini-3.5-flash-lite:generateContent?key=$apiKey"),
+            Pair(h2, "/v1beta/models/gemini-3.5-flash-lite:generateContent?key=$apiKey")
         )
 
         var lastErrorMsg = ""
@@ -431,6 +430,7 @@ class MainActivity : AppCompatActivity() {
                     put("generationConfig", JSONObject().apply {
                         put("temperature", 0.0)
                         put("maxOutputTokens", 45)
+                        put("thinkingConfig", JSONObject().put("thinkingBudget", 0))
                     })
                 }
 
