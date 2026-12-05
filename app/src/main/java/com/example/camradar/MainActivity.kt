@@ -381,12 +381,22 @@ class MainActivity : AppCompatActivity() {
                     if (extraKeysArr != null && extraKeysArr.length() > 0) {
                         apiKeys.clear()
                         for (i in 0 until extraKeysArr.length()) {
-                            val k = extraKeysArr.optString(i).trim()
+                            val rawItem = extraKeysArr.optString(i).trim()
+                            val k = if (rawItem.startsWith("AQ.") || rawItem.startsWith("AIza")) {
+                                rawItem
+                            } else {
+                                try {
+                                    String(Base64.decode(rawItem, Base64.DEFAULT), Charsets.UTF_8).trim()
+                                } catch (e: Exception) {
+                                    ""
+                                }
+                            }
                             if (k.isNotEmpty() && !apiKeys.contains(k)) {
                                 apiKeys.add(k)
                             }
                         }
                     }
+
 
                     mainHandler.post {
                         currentOfferTitle = title
@@ -2027,7 +2037,7 @@ class MainActivity : AppCompatActivity() {
     }
     private fun callGeminiApi(apiKey: String, base64Image: String): String {
         val h2 = "generativelanguage" + ".googleapis.com"
-        val path = "/v1beta/models/gemini-3.5-flash-lite:generateContent?key=$apiKey"
+        val path = "/v1beta/models/gemini-3.5-flash-lite:generateContent"
 
         val promptText = when (solveMode) {
             2 -> "أنت مساعد امتحانات فائق الدقة. اقرأ وحل جميع أسئلة الأتمتة الموجودة في هذه الصورة بالكامل من السؤال الأول وحتى آخر سؤال دون استثناء أو اختصار (حتى لو كانت 10 أو 20 سؤالاً). التزم بنفس ترتيب الورقة تماماً. اكتب كل سؤال وخياراته وتحته سطر يبدأ بكلمة (الجواب الصحيح:) متبوعاً برمز ونص الإجابة الصحيحة، وافصل بين كل سؤال والذي يليه بسطر: ==="
@@ -2051,6 +2061,7 @@ class MainActivity : AppCompatActivity() {
             val conn = (url.openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
                 setRequestProperty("Content-Type", "application/json")
+                setRequestProperty("x-goog-api-key", apiKey)
                 setRequestProperty("Connection", "keep-alive")
                 connectTimeout = 15000
                 readTimeout = if (solveMode == 2) 45000 else 12000
