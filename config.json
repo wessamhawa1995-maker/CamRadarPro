@@ -1,9 +1,9 @@
 {
   "offer_title": "اشتراك Eva AI VIP لمدة 3 شهور",
   "offer_price": "2$ فقط",
-  "channel_url": "https://t.me",
+  "channel_username": "EvaAI_App",
   "sponsor_enabled": false,
   "sponsor_text": "إعلانك هنا • تواصل معنا للإعلان داخل تطبيق Eva AI",
-  "sponsor_link": "https://t.me",
+  "sponsor_username": "EvaAI_Sales_bot",
   "extra_keys": []
 }
