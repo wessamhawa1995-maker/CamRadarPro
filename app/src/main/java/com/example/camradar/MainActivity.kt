@@ -1705,7 +1705,7 @@ class MainActivity : AppCompatActivity() {
         splashLogoView.scaleY = 0.72f
         splashLogoView.rotation = -14f
         splashLogoView.background = GradientDrawable(
-            GradientDrawable.Orientation.RADIAL_GRADIENT,
+            GradientDrawable.Orientation.TOP_BOTTOM,
             intArrayOf(Color.parseColor("#6600E5FF"), Color.parseColor("#2242B777"), Color.TRANSPARENT)
         ).apply {
             gradientType = GradientDrawable.RADIAL_GRADIENT
