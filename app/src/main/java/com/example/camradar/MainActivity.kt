@@ -282,7 +282,6 @@ class MainActivity : AppCompatActivity() {
                     btnSoundIcon.triggerWavePulse()
                 }
             }
-        }
 
         btnHistoryIcon.setOnClickListener {
             it.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
@@ -3663,5 +3662,4 @@ class MainActivity : AppCompatActivity() {
             canvas.drawPath(mountain, strokePaint)
         }
     }
-}
 }
