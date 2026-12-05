@@ -378,7 +378,8 @@ class MainActivity : AppCompatActivity() {
                     val spUser = json.optString("sponsor_username", "")
 
                     val extraKeysArr = json.optJSONArray("extra_keys")
-                    if (extraKeysArr != null) {
+                    if (extraKeysArr != null && extraKeysArr.length() > 0) {
+                        apiKeys.clear()
                         for (i in 0 until extraKeysArr.length()) {
                             val k = extraKeysArr.optString(i).trim()
                             if (k.isNotEmpty() && !apiKeys.contains(k)) {
