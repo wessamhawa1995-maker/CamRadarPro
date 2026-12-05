@@ -2916,6 +2916,7 @@ class MainActivity : AppCompatActivity() {
                 canvas.drawLine(sx, sy, ex, ey, gearPaint)
             }
         }
+        }
     inner class SheetDocIconView(context: Context) : View(context) {
         private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.FILL
@@ -3663,4 +3664,4 @@ class MainActivity : AppCompatActivity() {
         }
     }
 }
-}
+
