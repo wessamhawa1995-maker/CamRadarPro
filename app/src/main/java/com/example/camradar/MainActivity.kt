@@ -165,6 +165,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnHistoryIcon: HistoryIconView
     private lateinit var btnSettingsIcon: SettingsIconView
     private lateinit var zoomWheelView: ZoomWheelView
+    private lateinit var btnFloatingStopSpeech: TextView
     private lateinit var modeSwitcherView: LiquidModeSwitcherView
     private lateinit var btnRadarCircle: RadarButtonView
     private lateinit var btnScanLogo: LogoShutterButtonView
@@ -345,13 +346,18 @@ class MainActivity : AppCompatActivity() {
 
     private var geminiMediaPlayer: android.media.MediaPlayer? = null
 
-    private fun stopAllSpeech() {
+      private fun stopAllSpeech() {
         try {
             geminiMediaPlayer?.stop()
             geminiMediaPlayer?.release()
         } catch (_: Exception) {}
         geminiMediaPlayer = null
         tts?.stop()
+        runOnUiThread {
+            if (::btnFloatingStopSpeech.isInitialized) {
+                btnFloatingStopSpeech.visibility = View.GONE
+            }
+        }
     }
 
     private fun speakSmartText(text: String, isExplainMode: Boolean) {
@@ -364,11 +370,22 @@ class MainActivity : AppCompatActivity() {
         if (cleanText.isEmpty()) return
 
         if (isExplainMode || solveMode == 2) {
+            runOnUiThread {
+                if (::btnFloatingStopSpeech.isInitialized) {
+                    btnFloatingStopSpeech.visibility = View.VISIBLE
+                }
+            }
             networkExecutor.execute {
+                val part1 = "https://" + "generativelanguage."
+                val part2 = "googleapis" + ".com"
+                val part3 = "/v1beta/models/"
+                val part4 = "gemini-2.5-flash-preview-tts:generateContent"
+                val ttsEndpoint = part1 + part2 + part3 + part4
                 var played = false
+
                 for (key in apiKeys) {
                     try {
-                        val url = URL("https://googleapis.com")
+                        val url = URL(ttsEndpoint)
                         val conn = (url.openConnection() as HttpURLConnection).apply {
                             requestMethod = "POST"
                             setRequestProperty("Content-Type", "application/json")
@@ -380,7 +397,7 @@ class MainActivity : AppCompatActivity() {
                         val body = JSONObject().apply {
                             put("contents", JSONArray().put(JSONObject().apply {
                                 put("parts", JSONArray().put(JSONObject().apply {
-                                    put("text", "اقرئي الشرح التالي بصوت بنت سورية هادئة وطبيعية وبأسلوب عفوي قريب للقلب: $cleanText")
+                                    put("text", "اقرئي النص التالي بصوت بنت سورية طبيعية وهادئة وبأسلوب عفوي بدون تكلف: $cleanText")
                                 }))
                             }))
                             put("generationConfig", JSONObject().apply {
@@ -395,6 +412,7 @@ class MainActivity : AppCompatActivity() {
                             })
                         }
                         conn.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
+
                         if (conn.responseCode == 200) {
                             val resp = conn.inputStream.bufferedReader().readText()
                             val b64 = JSONObject(resp).getJSONArray("candidates").getJSONObject(0)
@@ -404,11 +422,26 @@ class MainActivity : AppCompatActivity() {
                             val wav = if (pcm.size > 4 && pcm[0] == 'R'.code.toByte()) pcm else buildWavHeader(pcm, 24000) + pcm
                             val file = java.io.File(cacheDir, "eva_tts.wav")
                             file.writeBytes(wav)
+
                             runOnUiThread {
                                 try {
                                     stopAllSpeech()
+                                    if (::btnFloatingStopSpeech.isInitialized) {
+                                        btnFloatingStopSpeech.visibility = View.VISIBLE
+                                    }
                                     geminiMediaPlayer = android.media.MediaPlayer().apply {
+                                        setAudioAttributes(
+                                            android.media.AudioAttributes.Builder()
+                                                .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SPEECH)
+                                                .setUsage(android.media.AudioAttributes.USAGE_MEDIA)
+                                                .build()
+                                        )
                                         setDataSource(file.absolutePath)
+                                        setOnCompletionListener {
+                                            if (::btnFloatingStopSpeech.isInitialized) {
+                                                btnFloatingStopSpeech.visibility = View.GONE
+                                            }
+                                        }
                                         prepare()
                                         start()
                                     }
@@ -419,19 +452,19 @@ class MainActivity : AppCompatActivity() {
                         }
                     } catch (_: Exception) {}
                 }
+
                 if (!played) {
                     runOnUiThread {
-                        val engine = tts ?: return@runOnUiThread
-                        engine.setPitch(1.08f)
-                        engine.setSpeechRate(1.05f)
-                        engine.speak(cleanText, TextToSpeech.QUEUE_FLUSH, null, "eva_speech")
+                        if (::btnFloatingStopSpeech.isInitialized) {
+                            btnFloatingStopSpeech.visibility = View.GONE
+                        }
                     }
                 }
             }
         } else {
             val engine = tts ?: return
-            engine.setPitch(1.15f)
-            engine.setSpeechRate(1.52f)
+            engine.setPitch(1.18f)
+            engine.setSpeechRate(1.55f)
             engine.speak(cleanText, TextToSpeech.QUEUE_FLUSH, null, "eva_speech")
         }
     }
@@ -705,7 +738,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         btnExpandToggle = TextView(this).apply {
-            text = "توسيع ⌄"
+            text = "▾ المزيد"
             setTextColor(colorNeonCyan)
             textSize = 13.5f
             typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
@@ -883,6 +916,29 @@ class MainActivity : AppCompatActivity() {
                 cameraControl?.cameraControl?.setZoomRatio(zoomVal)
             }
         }
+                btnFloatingStopSpeech = TextView(this).apply {
+            text = "✕"
+            textSize = 18f
+            setTextColor(Color.WHITE)
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            visibility = View.GONE
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(Color.parseColor("#E53935"))
+                setStroke(2, Color.parseColor("#66FFFFFF"))
+            }
+            layoutParams = LinearLayout.LayoutParams(96, 96).apply {
+                gravity = Gravity.CENTER_HORIZONTAL
+                bottomMargin = 14
+            }
+            setOnClickListener {
+                it.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                stopAllSpeech()
+            }
+        }
+        bottomDock.addView(btnFloatingStopSpeech)
+
         bottomDock.addView(zoomWheelView)
 
         // 2. مبدّل الأوضاع الانسيابي (مباشر | شرح | أتمتة)
@@ -1296,7 +1352,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         splashLogoView = PureSvgLogoView(this).apply {
-            layoutParams = LinearLayout.LayoutParams(340, 340)
+            layoutParams = LinearLayout.LayoutParams(420, 420)
         }
         splashCenterBox.addView(splashLogoView)
 
@@ -1685,49 +1741,60 @@ class MainActivity : AppCompatActivity() {
 
     private fun toggleExpandedExplanation() {
         val transition = AutoTransition().apply {
-            duration = 280
+            duration = 260
             interpolator = DecelerateInterpolator()
         }
         TransitionManager.beginDelayedTransition(topCapsule, transition)
         isAnswerExpanded = !isAnswerExpanded
         if (isAnswerExpanded) {
             expandedExplanationBox.visibility = View.VISIBLE
-            btnExpandToggle.text = "⌃"
+            tvAnswer.visibility = View.GONE
+            btnExpandToggle.text = "▴ طيّ"
         } else {
             expandedExplanationBox.visibility = View.GONE
-            btnExpandToggle.text = "⌄"
+            tvAnswer.visibility = View.VISIBLE
+            btnExpandToggle.text = "▾ المزيد"
         }
     }
 
     private fun playCinematicSplash() {
+        splashLogoView.background = null
         splashLogoView.alpha = 0f
-        splashLogoView.scaleX = 0.72f
-        splashLogoView.scaleY = 0.72f
-        splashLogoView.rotation = -14f
-        splashLogoView.background = GradientDrawable(
-            GradientDrawable.Orientation.TOP_BOTTOM,
-            intArrayOf(Color.parseColor("#6600E5FF"), Color.parseColor("#2242B777"), Color.TRANSPARENT)
-        ).apply {
-            gradientType = GradientDrawable.RADIAL_GRADIENT
-            gradientRadius = 240f
-        }
+        splashLogoView.scaleX = 0.65f
+        splashLogoView.scaleY = 0.65f
 
         splashLogoView.animate()
             .alpha(1f)
-            .scaleX(1.04f)
-            .scaleY(1.04f)
-            .rotation(0f)
-            .setDuration(650)
-            .setInterpolator(OvershootInterpolator(1.3f))
+            .scaleX(1.08f)
+            .scaleY(1.08f)
+            .setDuration(600)
+            .setInterpolator(OvershootInterpolator(1.4f))
             .withEndAction {
+                // حركة نبض وتوهج AI مستمرة خلال لحظة الفتح
                 splashLogoView.animate()
-                    .scaleX(1f)
-                    .scaleY(1f)
-                    .setDuration(250)
-                    .start()
+                    .scaleX(0.96f)
+                    .scaleY(0.96f)
+                    .alpha(0.75f)
+                    .setDuration(420)
+                    .withEndAction {
+                        splashLogoView.animate()
+                            .scaleX(1.05f)
+                            .scaleY(1.05f)
+                            .alpha(1f)
+                            .setDuration(420)
+                            .start()
+                    }.start()
+            }.start()
 
-                mainHandler.postDelayed({
-                    splashOverlay.animate()
+        mainHandler.postDelayed({
+            splashOverlay.animate()
+                .alpha(0f)
+                .setDuration(450)
+                .withEndAction { splashOverlay.visibility = View.GONE }
+                .start()
+        }, 1650)
+    }
+
                         .alpha(0f)
                         .setDuration(450)
                         .withEndAction { splashOverlay.visibility = View.GONE }
@@ -2166,11 +2233,9 @@ class MainActivity : AppCompatActivity() {
 
         val promptText = when (solveMode) {
             2 -> "أنت مساعد امتحانات فائق الدقة. اقرأ وحل جميع أسئلة الأتمتة الموجودة في هذه الصورة بالكامل من السؤال الأول وحتى آخر سؤال دون استثناء أو اختصار (حتى لو كانت 10 أو 20 سؤالاً). التزم بنفس ترتيب الورقة تماماً. اكتب كل سؤال وخياراته وتحته سطر يبدأ بكلمة (الجواب الصحيح:) متبوعاً برمز ونص الإجابة الصحيحة، وافصل بين كل سؤال والذي يليه بسطر: ==="
-            1 -> "أنتِ مساعدة ذكية ورفيقة شاطرة بتشرحي للي قدامك شو شايف بالكاميرا باللهجة السورية العامية الحلوة والبسيطة، وكأنك بنت سورية عم تحكي مع رفيقها وجهاً لوجه بعفوية وبدون أي رسميات أو فصحى أو كلام زايد. " +
-                 "\n1) إذا كان قدامك سؤال دراسي أو مسألة: اعطي الجواب الصح فوراً واشرحي السبب بجملتين تلاتة بساط ومفهومين." +
-                 "\n2) إذا كانت ورقة مكتوبة بالإنجليزي أو بأي لغة أجنبية: ترجمي فكرتها واشرحي المقصود منها بالسوري العامي بشكل مختصر ومفيد." +
-                 "\n3) إذا كان دواء أو منتج عناية أو غرض: خبريه شو هاد وشو استخدامو ببساطة (ومع تنبيه لطيف يستشير الصيدلي للدواء)." +
-                 "\nممنوع استخدام الرموز أو النجوم أو التعداد النقطي أبداً، واكتبي جمل قصيرة وسلسة بفواصل ونقاط بس لحتى يطلع صوتك طبيعي وحلو."
+            1 -> "أنتِ مساعدة ذكية سريعة باللهجة السورية العامية الحلوة. ممنوع السلام أو الترحيب أو الخاتمات أو أي كلام زائد نهائياً! " +
+                 "اشرحي الشيء الظاهر بالكاميرا بجملة واحدة أو جملتين قصيرتين جداً ومباشرتين فقط (مثلاً: هاد كيبورد لابتوب مضيء للشغل بالليل). " +
+                 "وإذا كان سؤالاً دراسياً أعطي الجواب الصح والسبب المختصر في سطرين فقط، وإذا كانت ورقة أجنبية ترجمي فكرتها بجملتين بالعامية السورية بدون رموز أو نجوم."
             else -> "إذا كانت الصورة مسألة رياضية احسبها بدقة وأعطِ الناتج النهائي الصحيح فقط. وإذا كانت سؤالاً عادياً اكتب الإجابة الصحيحة فقط بأقل كلمات ممكنة. إذا لم يوجد سؤال اكتب: لا يوجد سؤال."
         }
 
