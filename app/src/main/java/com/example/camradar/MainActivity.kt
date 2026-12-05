@@ -1795,14 +1795,6 @@ class MainActivity : AppCompatActivity() {
         }, 1650)
     }
 
-                        .alpha(0f)
-                        .setDuration(450)
-                        .withEndAction { splashOverlay.visibility = View.GONE }
-                        .start()
-                }, 650)
-            }
-            .start()
-    }
 
     private fun startRadarPulse() {
         radarPulseAnimator?.cancel()
