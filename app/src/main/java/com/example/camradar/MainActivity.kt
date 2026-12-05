@@ -282,7 +282,7 @@ class MainActivity : AppCompatActivity() {
                     btnSoundIcon.triggerWavePulse()
                 }
             }
-
+            }
         btnHistoryIcon.setOnClickListener {
             it.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
             playUiSound(ToneGenerator.TONE_PROP_ACK)
