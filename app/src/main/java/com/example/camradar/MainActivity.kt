@@ -714,6 +714,7 @@ class MainActivity : AppCompatActivity() {
                 setColor(Color.parseColor("#2600E5FF"))
                 cornerRadius = 30f
                 setStroke(1, Color.parseColor("#6600E5FF"))
+                }
                             visibility = View.GONE
             setOnClickListener { toggleExpandedExplanation() }
 
