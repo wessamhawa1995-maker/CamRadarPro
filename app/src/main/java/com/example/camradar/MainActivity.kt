@@ -343,21 +343,114 @@ class MainActivity : AppCompatActivity() {
         engine.speak("", TextToSpeech.QUEUE_FLUSH, null, "warmup")
     }
 
+    private var geminiMediaPlayer: android.media.MediaPlayer? = null
+
+    private fun stopAllSpeech() {
+        try {
+            geminiMediaPlayer?.stop()
+            geminiMediaPlayer?.release()
+        } catch (_: Exception) {}
+        geminiMediaPlayer = null
+        tts?.stop()
+    }
+
     private fun speakSmartText(text: String, isExplainMode: Boolean) {
         if (isMuted) return
-        val engine = tts ?: return
-        if (isExplainMode && !isHumanVoiceInExplain) return
+        val cleanText = text
+            .replace(Regex("[*#_•`~\\[\\]()]"), "")
+            .replace("\n", "، ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+        if (cleanText.isEmpty()) return
 
-        if (isExplainMode) {
-            // نبرة بشرية هادئة وواضحة للشرح والتعرف على الأدوية والمنتجات والأجهزة
-            engine.setPitch(0.96f)
-            engine.setSpeechRate(1.06f)
+        if (isExplainMode || solveMode == 2) {
+            networkExecutor.execute {
+                var played = false
+                for (key in apiKeys) {
+                    try {
+                        val url = URL("https://googleapis.com")
+                        val conn = (url.openConnection() as HttpURLConnection).apply {
+                            requestMethod = "POST"
+                            setRequestProperty("Content-Type", "application/json")
+                            setRequestProperty("x-goog-api-key", key)
+                            connectTimeout = 15000
+                            readTimeout = 25000
+                            doOutput = true
+                        }
+                        val body = JSONObject().apply {
+                            put("contents", JSONArray().put(JSONObject().apply {
+                                put("parts", JSONArray().put(JSONObject().apply {
+                                    put("text", "اقرئي الشرح التالي بصوت بنت سورية هادئة وطبيعية وبأسلوب عفوي قريب للقلب: $cleanText")
+                                }))
+                            }))
+                            put("generationConfig", JSONObject().apply {
+                                put("responseModalities", JSONArray().put("AUDIO"))
+                                put("speechConfig", JSONObject().apply {
+                                    put("voiceConfig", JSONObject().apply {
+                                        put("prebuiltVoiceConfig", JSONObject().apply {
+                                            put("voiceName", "Aoede")
+                                        })
+                                    })
+                                })
+                            })
+                        }
+                        conn.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
+                        if (conn.responseCode == 200) {
+                            val resp = conn.inputStream.bufferedReader().readText()
+                            val b64 = JSONObject(resp).getJSONArray("candidates").getJSONObject(0)
+                                .getJSONObject("content").getJSONArray("parts").getJSONObject(0)
+                                .getJSONObject("inlineData").getString("data")
+                            val pcm = android.util.Base64.decode(b64, android.util.Base64.DEFAULT)
+                            val wav = if (pcm.size > 4 && pcm[0] == 'R'.code.toByte()) pcm else buildWavHeader(pcm, 24000) + pcm
+                            val file = java.io.File(cacheDir, "eva_tts.wav")
+                            file.writeBytes(wav)
+                            runOnUiThread {
+                                try {
+                                    stopAllSpeech()
+                                    geminiMediaPlayer = android.media.MediaPlayer().apply {
+                                        setDataSource(file.absolutePath)
+                                        prepare()
+                                        start()
+                                    }
+                                } catch (_: Exception) {}
+                            }
+                            played = true
+                            break
+                        }
+                    } catch (_: Exception) {}
+                }
+                if (!played) {
+                    runOnUiThread {
+                        val engine = tts ?: return@runOnUiThread
+                        engine.setPitch(1.08f)
+                        engine.setSpeechRate(1.05f)
+                        engine.speak(cleanText, TextToSpeech.QUEUE_FLUSH, null, "eva_speech")
+                    }
+                }
+            }
         } else {
-            // نبرة سريعة وخاطفة للإجابات المباشرة
-            engine.setPitch(1.02f)
-            engine.setSpeechRate(1.45f)
+            val engine = tts ?: return
+            engine.setPitch(1.15f)
+            engine.setSpeechRate(1.52f)
+            engine.speak(cleanText, TextToSpeech.QUEUE_FLUSH, null, "eva_speech")
         }
-        engine.speak(text, TextToSpeech.QUEUE_FLUSH, null, "eva_speech")
+    }
+
+    private fun buildWavHeader(pcmData: ByteArray, sampleRate: Int): ByteArray {
+        val totalLen = pcmData.size + 36
+        val byteRate = sampleRate * 2
+        return byteArrayOf(
+            'R'.code.toByte(), 'I'.code.toByte(), 'F'.code.toByte(), 'F'.code.toByte(),
+            (totalLen and 0xff).toByte(), (totalLen shr 8 and 0xff).toByte(), (totalLen shr 16 and 0xff).toByte(), (totalLen shr 24 and 0xff).toByte(),
+            'W'.code.toByte(), 'A'.code.toByte(), 'V'.code.toByte(), 'E'.code.toByte(),
+            'f'.code.toByte(), 'm'.code.toByte(), 't'.code.toByte(), ' '.code.toByte(),
+            16, 0, 0, 0, 1, 0, 1, 0,
+            (sampleRate and 0xff).toByte(), (sampleRate shr 8 and 0xff).toByte(), (sampleRate shr 16 and 0xff).toByte(), (sampleRate shr 24 and 0xff).toByte(),
+            (byteRate and 0xff).toByte(), (byteRate shr 8 and 0xff).toByte(), (byteRate shr 16 and 0xff).toByte(), (byteRate shr 24 and 0xff).toByte(),
+            2, 0, 16, 0,
+            'd'.code.toByte(), 'a'.code.toByte(), 't'.code.toByte(), 'a'.code.toByte(),
+            (pcmData.size and 0xff).toByte(), (pcmData.size shr 8 and 0xff).toByte(), (pcmData.size shr 16 and 0xff).toByte(), (pcmData.size shr 24 and 0xff).toByte()
+        )
     }
 
     private fun fetchRemoteConfig() {
@@ -524,7 +617,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         btnFlashIcon = FlashIconView(this).apply {
-            layoutParams = LinearLayout.LayoutParams(76, 76)
+            layoutParams = LinearLayout.LayoutParams(110, 110)
         }
 
         val topSpacer = View(this).apply {
@@ -532,15 +625,15 @@ class MainActivity : AppCompatActivity() {
         }
 
         btnSoundIcon = SoundWaveIconView(this).apply {
-            layoutParams = LinearLayout.LayoutParams(76, 76).apply { marginEnd = 14 }
+            layoutParams = LinearLayout.LayoutParams(110, 110).apply { marginEnd = 14 }
         }
 
         btnHistoryIcon = HistoryIconView(this).apply {
-            layoutParams = LinearLayout.LayoutParams(76, 76).apply { marginEnd = 14 }
+            layoutParams = LinearLayout.LayoutParams(110, 110).apply { marginEnd = 14 }
         }
 
         btnSettingsIcon = SettingsIconView(this).apply {
-            layoutParams = LinearLayout.LayoutParams(76, 76)
+            layoutParams = LinearLayout.LayoutParams(110, 110)
         }
 
         topActionRow.addView(btnFlashIcon)
@@ -565,7 +658,7 @@ class MainActivity : AppCompatActivity() {
 
         topCapsule = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(26, 22, 26, 22)
+            setPadding(32, 28, 32, 28)
             background = LayerDrawable(arrayOf(glassOuter, glassInnerHighlight))
             elevation = 24f
             isClickable = true
@@ -591,15 +684,40 @@ class MainActivity : AppCompatActivity() {
             layoutParams = LinearLayout.LayoutParams(2, 42).apply { setMargins(12, 0, 12, 0) }
         }
 
-        btnExpandToggle = TextView(this).apply {
-            text = "⌄"
-            setTextColor(colorNeonCyan)
-            textSize = 20f
-            setTypeface(null, Typeface.BOLD)
-            setPadding(14, 6, 14, 6)
-            visibility = View.GONE
-            setOnClickListener { toggleExpandedExplanation() }
+        val btnStopSpeech = TextView(this).apply {
+            text = "⏹ إيقاف"
+            textSize = 13f
+            setTextColor(Color.WHITE)
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            setPadding(24, 10, 24, 10)
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#E53935"))
+                cornerRadius = 30f
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { marginEnd = 10 }
+            setOnClickListener {
+                it.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                stopAllSpeech()
+            }
         }
+
+        btnExpandToggle = TextView(this).apply {
+            text = "توسيع ⌄"
+            setTextColor(colorNeonCyan)
+            textSize = 13.5f
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            setPadding(24, 10, 24, 10)
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#2600E5FF"))
+                cornerRadius = 30f
+                setStroke(1, Color.parseColor("#6600E5FF"))
+                            visibility = View.GONE
+            setOnClickListener { toggleExpandedExplanation() }
+
+            }
 
         tvAnswer = TextView(this).apply {
             text = "Eva AI جاهز للفحص"
@@ -1177,19 +1295,10 @@ class MainActivity : AppCompatActivity() {
         }
 
         splashLogoView = PureSvgLogoView(this).apply {
-            layoutParams = LinearLayout.LayoutParams(270, 270)
+            layoutParams = LinearLayout.LayoutParams(340, 340)
         }
         splashCenterBox.addView(splashLogoView)
 
-        splashCenterBox.addView(TextView(this).apply {
-            text = "Eva AI"
-            setTextColor(Color.WHITE)
-            textSize = 26f
-            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-            letterSpacing = 0.08f
-            gravity = Gravity.CENTER
-            setPadding(0, 12, 0, 0)
-        })
 
         splashOverlay.addView(splashCenterBox)
 
@@ -1593,11 +1702,20 @@ class MainActivity : AppCompatActivity() {
         splashLogoView.alpha = 0f
         splashLogoView.scaleX = 0.72f
         splashLogoView.scaleY = 0.72f
+        splashLogoView.rotation = -14f
+        splashLogoView.background = GradientDrawable(
+            GradientDrawable.Orientation.RADIAL_GRADIENT,
+            intArrayOf(Color.parseColor("#6600E5FF"), Color.parseColor("#2242B777"), Color.TRANSPARENT)
+        ).apply {
+            gradientType = GradientDrawable.RADIAL_GRADIENT
+            gradientRadius = 240f
+        }
 
         splashLogoView.animate()
             .alpha(1f)
             .scaleX(1.04f)
             .scaleY(1.04f)
+            .rotation(0f)
             .setDuration(650)
             .setInterpolator(OvershootInterpolator(1.3f))
             .withEndAction {
@@ -2047,12 +2165,11 @@ class MainActivity : AppCompatActivity() {
 
         val promptText = when (solveMode) {
             2 -> "أنت مساعد امتحانات فائق الدقة. اقرأ وحل جميع أسئلة الأتمتة الموجودة في هذه الصورة بالكامل من السؤال الأول وحتى آخر سؤال دون استثناء أو اختصار (حتى لو كانت 10 أو 20 سؤالاً). التزم بنفس ترتيب الورقة تماماً. اكتب كل سؤال وخياراته وتحته سطر يبدأ بكلمة (الجواب الصحيح:) متبوعاً برمز ونص الإجابة الصحيحة، وافصل بين كل سؤال والذي يليه بسطر: ==="
-            1 -> "أنت مساعد بصري ذكي وشامل باللغة العربية. حلل الصورة بدقة حسب محتواها:\n" +
-                    "1) إذا كانت مسألة رياضية أو سؤالاً دراسياً: اشرح خطوات الحل بوضوح ثم اكتب الناتج النهائي.\n" +
-                    "2) إذا كانت علبة دواء أو مستحضراً طبياً: اذكر اسم الدواء والتركيبة العلمية الظاهرة، استخدامه العام الشائع، وطريقة الاستعمال العامة المدونة على العبوة، مع تنبيه مختصر بضرورة استشارة الطبيب أو الصيدلي للتأكد من الجرعة.\n" +
-                    "3) إذا كانت منتج عناية أو تجميل أو أعشاباً أو غذاءً: اذكر نوع المنتج أو العشبة، مكوناته وفوائده الرئيسية، وطريقة استخدامه.\n" +
-                    "4) إذا كانت جهازاً إلكترونياً أو غرضاً مادياً: اذكر اسمه ونوعه والمادة المصنوع منها وأبرز مواصفاته وميزاته.\n" +
-                    "اجعل الشرح منظماً، سلساً، ومباشراً دون مقدمات طويلة."
+            1 -> "أنتِ مساعدة ذكية ورفيقة شاطرة بتشرحي للي قدامك شو شايف بالكاميرا باللهجة السورية العامية الحلوة والبسيطة، وكأنك بنت سورية عم تحكي مع رفيقها وجهاً لوجه بعفوية وبدون أي رسميات أو فصحى أو كلام زايد. " +
+                 "\n1) إذا كان قدامك سؤال دراسي أو مسألة: اعطي الجواب الصح فوراً واشرحي السبب بجملتين تلاتة بساط ومفهومين." +
+                 "\n2) إذا كانت ورقة مكتوبة بالإنجليزي أو بأي لغة أجنبية: ترجمي فكرتها واشرحي المقصود منها بالسوري العامي بشكل مختصر ومفيد." +
+                 "\n3) إذا كان دواء أو منتج عناية أو غرض: خبريه شو هاد وشو استخدامو ببساطة (ومع تنبيه لطيف يستشير الصيدلي للدواء)." +
+                 "\nممنوع استخدام الرموز أو النجوم أو التعداد النقطي أبداً، واكتبي جمل قصيرة وسلسة بفواصل ونقاط بس لحتى يطلع صوتك طبيعي وحلو."
             else -> "إذا كانت الصورة مسألة رياضية احسبها بدقة وأعطِ الناتج النهائي الصحيح فقط. وإذا كانت سؤالاً عادياً اكتب الإجابة الصحيحة فقط بأقل كلمات ممكنة. إذا لم يوجد سؤال اكتب: لا يوجد سؤال."
         }
 
