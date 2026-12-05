@@ -2598,6 +2598,240 @@ class MainActivity : AppCompatActivity() {
         networkExecutor.shutdown()
         super.onDestroy()
     }
+        inner class InteractiveScanBox(context: Context) : View(context) {
+        private var boxRect = RectF()
+        private var autoPaperRect: RectF? = null
+        private var isAutomationMode = false
+        private var initialized = false
+        private var activeHandle = 0
+        private var lastX = 0f
+        private var lastY = 0f
+        private var strokeColor = colorEmerald
+        private var radarActive = false
+        private var scanWaveY = 0f
+
+        private val waveAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = 2000
+            repeatCount = ValueAnimator.INFINITE
+            interpolator = LinearInterpolator()
+            addUpdateListener {
+                scanWaveY = it.animatedValue as Float
+                invalidate()
+            }
+        }
+
+        private val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = 14f
+            color = strokeColor
+            alpha = 55
+        }
+        private val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = 3f
+            color = strokeColor
+            alpha = 180
+        }
+        private val cornerBracketPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = 8f
+            strokeCap = Paint.Cap.ROUND
+            color = Color.WHITE
+        }
+        private val handleGlowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.FILL
+            color = strokeColor
+        }
+        private val gridPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = 1.5f
+        }
+        private val wavePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.FILL
+        }
+
+        fun setBoxStateColor(color: Int) {
+            strokeColor = color
+            glowPaint.color = color
+            glowPaint.alpha = 55
+            borderPaint.color = color
+            borderPaint.alpha = 180
+            handleGlowPaint.color = color
+            invalidate()
+        }
+
+        fun setRadarActive(active: Boolean) {
+            radarActive = active
+            if (active) {
+                if (!waveAnimator.isStarted) waveAnimator.start()
+            } else {
+                waveAnimator.cancel()
+            }
+            invalidate()
+        }
+
+        fun updateAutoDetectedPaperRect(normRect: RectF?) {
+            if (normRect == null || width == 0 || height == 0) {
+                autoPaperRect = null
+            } else {
+                autoPaperRect = RectF(
+                    normRect.left * width,
+                    normRect.top * height,
+                    normRect.right * width,
+                    normRect.bottom * height
+                )
+            }
+            invalidate()
+        }
+
+        fun setAutomationPreset(isFullPage: Boolean) {
+            isAutomationMode = isFullPage
+            autoPaperRect = null
+            if (width == 0 || height == 0) return
+            if (isFullPage) {
+                boxRect.set(width * 0.06f, height * 0.17f, width * 0.94f, height * 0.68f)
+                setBoxStateColor(colorNeonCyan)
+            } else {
+                val bw = width * 0.82f
+                val bh = height * 0.30f
+                boxRect.set((width - bw) / 2f, (height - bh) / 2f, (width + bw) / 2f, (height + bh) / 2f)
+                setBoxStateColor(colorEmerald)
+            }
+            invalidate()
+        }
+
+        fun getPixelRect(): RectF = RectF(boxRect)
+
+        fun getNormalizedRect(): RectF {
+            if (width == 0 || height == 0) return RectF(0.1f, 0.3f, 0.9f, 0.65f)
+            return RectF(
+                boxRect.left / width,
+                boxRect.top / height,
+                boxRect.right / width,
+                boxRect.bottom / height
+            )
+        }
+
+        override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+            super.onSizeChanged(w, h, oldw, oldh)
+            if (!initialized && w > 0 && h > 0) {
+                val bw = w * 0.82f
+                val bh = h * 0.30f
+                boxRect.set((w - bw) / 2f, (h - bh) / 2f, (w + bw) / 2f, (h + bh) / 2f)
+                initialized = true
+            }
+        }
+        override fun onDraw(canvas: Canvas) {
+            super.onDraw(canvas)
+
+            val activeRect = if (isAutomationMode && activeGalleryBitmap == null && autoPaperRect != null) {
+                autoPaperRect!!
+            } else {
+                boxRect
+            }
+
+            canvas.save()
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                canvas.clipOutRect(activeRect)
+            } else {
+                @Suppress("DEPRECATION")
+                canvas.clipRect(activeRect, Region.Op.DIFFERENCE)
+            }
+
+            val step = 64f
+            gridPaint.color = if (radarActive) Color.parseColor("#2E42B777") else Color.parseColor("#16489A9B")
+            var gx = 0f
+            while (gx < width) {
+                canvas.drawLine(gx, 0f, gx, height.toFloat(), gridPaint)
+                gx += step
+            }
+            var gy = 0f
+            while (gy < height) {
+                canvas.drawLine(0f, gy, width.toFloat(), gy, gridPaint)
+                gy += step
+            }
+
+            if (radarActive) {
+                val wy = scanWaveY * height
+                wavePaint.shader = LinearGradient(
+                    0f, wy - 100f, 0f, wy + 100f,
+                    intArrayOf(Color.TRANSPARENT, Color.parseColor("#3842B777"), Color.TRANSPARENT),
+                    null, Shader.TileMode.CLAMP
+                )
+                canvas.drawRect(0f, wy - 100f, width.toFloat(), wy + 100f, wavePaint)
+            }
+            canvas.restore()
+
+            canvas.drawRoundRect(activeRect, 30f, 30f, glowPaint)
+            canvas.drawRoundRect(activeRect, 30f, 30f, borderPaint)
+
+            val bLen = 42f
+            canvas.drawLine(activeRect.left, activeRect.top + bLen, activeRect.left, activeRect.top + 16f, cornerBracketPaint)
+            canvas.drawLine(activeRect.left + 16f, activeRect.top, activeRect.left + bLen, activeRect.top, cornerBracketPaint)
+
+            canvas.drawLine(activeRect.right - bLen, activeRect.top, activeRect.right - 16f, activeRect.top, cornerBracketPaint)
+            canvas.drawLine(activeRect.right, activeRect.top + 16f, activeRect.right, activeRect.top + bLen, cornerBracketPaint)
+
+            canvas.drawLine(activeRect.left, activeRect.bottom - bLen, activeRect.left, activeRect.bottom - 16f, cornerBracketPaint)
+            canvas.drawLine(activeRect.left + 16f, activeRect.bottom, activeRect.left + bLen, activeRect.bottom, cornerBracketPaint)
+
+            canvas.drawLine(activeRect.right - bLen, activeRect.bottom, activeRect.right - 16f, activeRect.bottom, cornerBracketPaint)
+            canvas.drawLine(activeRect.right, activeRect.bottom - 16f, activeRect.right, activeRect.bottom - bLen, cornerBracketPaint)
+
+            if (!isAutomationMode || activeGalleryBitmap != null || autoPaperRect == null) {
+                val r = 11f
+                canvas.drawCircle(activeRect.left, activeRect.top, r, handleGlowPaint)
+                canvas.drawCircle(activeRect.right, activeRect.top, r, handleGlowPaint)
+                canvas.drawCircle(activeRect.left, activeRect.bottom, r, handleGlowPaint)
+                canvas.drawCircle(activeRect.right, activeRect.bottom, r, handleGlowPaint)
+            }
+        }
+        override fun onTouchEvent(event: MotionEvent): Boolean {
+            if (event.action == MotionEvent.ACTION_DOWN && isHistoryExpanded) {
+                closeHistorySmoothly()
+                return true
+            }
+
+            val x = event.x
+            val y = event.y
+            val touchRadius = 65f
+
+            when (event.action) {
+                MotionEvent.ACTION_DOWN -> {
+                    activeHandle = when {
+                        abs(x - boxRect.left) < touchRadius && abs(y - boxRect.top) < touchRadius -> 1
+                        abs(x - boxRect.right) < touchRadius && abs(y - boxRect.top) < touchRadius -> 2
+                        abs(x - boxRect.left) < touchRadius && abs(y - boxRect.bottom) < touchRadius -> 3
+                        abs(x - boxRect.right) < touchRadius && abs(y - boxRect.bottom) < touchRadius -> 4
+                        boxRect.contains(x, y) -> 5
+                        else -> 0
+                    }
+                    lastX = x
+                    lastY = y
+                    return activeHandle != 0
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    if (activeHandle == 0) return false
+                    val dx = x - lastX
+                    val dy = y - lastY
+                    val minSize = 150f
+
+                    when (activeHandle) {
+                        1 -> {
+                            boxRect.left = (boxRect.left + dx).coerceIn(20f, boxRect.right - minSize)
+                            boxRect.top = (boxRect.top + dy).coerceIn(170f, boxRect.bottom - minSize)
+                        }
+                        2 -> {
+                            boxRect.right = (boxRect.right + dx).coerceIn(boxRect.left + minSize, width - 20f)
+                            boxRect.top = (boxRect.top + dy).coerceIn(170f, boxRect.bottom - minSize)
+                        }
+                        3 -> {
+                            boxRect.left = (boxRect.left + dx).coerceIn(20f, boxRect.right - minSize)
+                            boxRect.bottom = (boxRect.bottom + dy).coerceIn(boxRect.top + minSize, height - 390f)
+                        }
+                        4 -> {
+                            boxRect.right = (boxRect.right + dx).coerceIn(boxRect.left + minSize, width - 20f)
+                            boxRect.bottom = (boxRect.bottom + dy).coerceIn(boxRect.top + minSize, height - 390f)
                         }
                         5 -> {
                             val newL = (boxRect.left + dx).coerceIn(20f, width - 20f - boxRect.width())
@@ -2615,6 +2849,7 @@ class MainActivity : AppCompatActivity() {
             return super.onTouchEvent(event)
         }
     }
+
 
     inner class CrownIconView(context: Context) : View(context) {
         private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
